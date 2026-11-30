@@ -2,13 +2,13 @@
 
 ## Current status
 
-The public source and release repository is `micahlai/sombrero`. On November 30, 2026, GitHub reported `v0.3.0-5` as latest. The local `v0.2.0-4` and `v0.3.0-5` archives matched GitHub’s published SHA-256 digests. Both were ad-hoc signed, with no Team ID; the newer release failed the older release’s designated requirement. The latest archive’s Sparkle Ed25519 signature verified. Those old builds cannot reliably retain macOS permission identity across updates.
+The public source and release repository is `micahlai/sombrero`. On November 30, 2026, [v0.3.1-6](https://github.com/micahlai/sombrero/releases/tag/v0.3.1-6) was published as latest from source commit `7da8490`. All four uploaded asset digests match the validated local files; the unauthenticated latest appcast and installer URLs were verified. During the initial audit, `v0.3.0-5` was latest. The local `v0.2.0-4` and `v0.3.0-5` archives matched GitHub’s published SHA-256 digests. Both were ad-hoc signed, with no Team ID; the newer release failed the older release’s designated requirement. The latest archive’s Sparkle Ed25519 signature verified. Those old builds cannot reliably retain macOS permission identity across updates.
 
 The updater now schedules automatic installation and relaunch as soon as the app is idle. It waits while a message/photo window, connection settings, outbox, kept photo card, Bible reader, bubble, menu, or modal dialog is open, or camera capture/preview is active. A queued update is checked every five seconds and after scheduling. Automatic checks and downloads default on, with the user’s preferences preserved; checks run every 24 hours. Turning automatic installation off defers the queued automatic relaunch. Manual Sparkle updates keep their normal install/relaunch UI. An ordinary app quit still lets Sparkle install a staged update.
 
 Publishing now requires Developer ID Application signing for team `98RU8TVC42`, the existing bundle identifier, and a valid stapled notarization ticket. Both `--publish` and `--publish-only` verify the actual archive. The expected team and default Keychain profile are public settings in `macOS/release-signing.json`. Local development builds may still use ad-hoc signing, but cannot be published through these scripts.
 
-Developer ID Application: Micah Lai (98RU8TVC42) is installed with its matching private key in this Mac’s login Keychain. The downloaded certificate matched the locally generated CSR. The `sombrero-notary` Keychain profile is configured and successfully authenticated with Apple's notary service. Apple accepted the `0.3.1 (6)` migration release; its stapled ticket, Developer ID requirement on all architectures, Sparkle Ed25519 archive signature, and prepared installer/checksums pass validation. Publication follows those checks. A receiving-Mac upgrade acceptance test remains necessary.
+Developer ID Application: Micah Lai (98RU8TVC42) is installed with its matching private key in this Mac’s login Keychain. The downloaded certificate matched the locally generated CSR. The `sombrero-notary` Keychain profile is configured and successfully authenticated with Apple's notary service. Apple accepted the `0.3.1 (6)` migration release; its stapled ticket, Developer ID requirement on all architectures, Sparkle Ed25519 archive signature, and prepared installer/checksums pass validation. The release is now published; its tag points to the committed source. A receiving-Mac upgrade acceptance test remains necessary.
 
 November 30 implementation validation: both offline and Sparkle restart-scheduler checks passed; all 12 release checks passed, including both publication routes rejecting ad-hoc signing; native UI smoke passed, including pending message/camera and kept-card restart blocking. The receipt fixture now waits for its asynchronous result with a two-second bound rather than assuming 50 ms. The local `build/sombrero.app` is a Sparkle-enabled `0.3.1 (6)` test build, verified for arm64/x86_64, macOS 13 minimum, and deep/strict signatures. It has subsequently been rebuilt with the installed Developer ID Application identity, Hardened Runtime, and secure timestamp. Deep/strict verification against the expected Developer ID team passes on all architectures. It is notarized, stapled, and accepted by Gatekeeper. A temporary separately signed `0.3.2 (7)` copy and this build satisfy each other’s designated requirements on all architectures; that copy was not released. Actual permission and Keychain retention on a receiving Mac still needs acceptance testing.
 
@@ -34,12 +34,12 @@ The existing Sparkle signing key remains in login Keychain under its product-spe
 
 ## Prepare and publish a release
 
-Choose an unused semantic version and a strictly increasing build number. At this writing, the next available example is `0.3.1 / 6`. Keep `com.desktop-pet.watercolor-duck` unchanged.
+Choose an unused semantic version and a strictly increasing build number. The published migration version is `0.3.1 / 6`; the next available example is `0.3.2 / 7`. Keep `com.desktop-pet.watercolor-duck` unchanged.
 
 After the one-time Apple setup, build, notarize, staple, Sparkle-sign, verify, and publish with:
 
 ```sh
-./scripts/release-macos.sh 0.3.1 6 --publish
+./scripts/release-macos.sh 0.3.2 7 --publish
 ```
 
 Before building, this mode resolves a valid Developer ID identity and validates access to the configured notarization profile. It builds both arm64 and x86_64, embeds pinned Sparkle 2.10.1, signs nested code inside out, submits the archive to Apple, staples the accepted app, regenerates the ZIP, and signs it with the existing Sparkle key. Before any GitHub publication, the final archive must pass deep/strict signing verification on every architecture against the configured Developer ID team and bundle identifier, plus stapled ticket validation.
@@ -50,13 +50,13 @@ To prepare a distributable for review without publishing, set these values for t
 SOMBRERO_SIGN_IDENTITY="$(python3 tools/verify-release-signing.py --resolve-identity)"
 export SOMBRERO_SIGN_IDENTITY
 export SOMBRERO_NOTARY_PROFILE=sombrero-notary
-./scripts/release-macos.sh 0.3.1 6
+./scripts/release-macos.sh 0.3.2 7
 ```
 
-Check that identity resolution succeeded before proceeding. Preparation without Apple signing settings remains available for local testing only. Inspect the resulting artifacts in `build/releases/v0.3.1-6/`. Then publish that exact prepared archive:
+Check that identity resolution succeeded before proceeding. Preparation without Apple signing settings remains available for local testing only. Inspect the resulting artifacts in `build/releases/v0.3.2-7/`. Then publish that exact prepared archive:
 
 ```sh
-./scripts/release-macos.sh 0.3.1 6 --publish-only
+./scripts/release-macos.sh 0.3.2 7 --publish-only
 ```
 
 `--publish-only` does not rebuild, access private signing keys, or modify prepared artifacts. It verifies installer/checksums, bundled version/identity/update key/feed, Ed25519 signature, Developer ID identity, and stapled notarization ticket. Old ad-hoc archives are rejected even if their Sparkle signature is valid. Both publishing modes require an already-public target repository, reject build numbers at or below the published feed, upload a draft, and publish it as latest. They never change repository visibility. Recover failed uploads explicitly rather than overwriting existing tags.
@@ -77,7 +77,7 @@ Later releases signed under the same Developer ID team and identifier should ret
 curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/micahlai/sombrero/releases/latest/download/install.sh | /bin/sh
 ```
 
-This installs whichever release is currently latest; until the signed migration release is published, that is the old ad-hoc build. The command needs macOS 13+, Internet and Terminal, with no developer tools or sudo. It verifies the immutable archive checksum and bundle signature, installs to `~/Applications/sombrero.app`, preserves quarantine/Gatekeeper handling, launches the app, and opens setup after Camera permission. It refuses to replace an existing installation; installed users update through Sparkle. Camera approval is always the user’s decision.
+This installs whichever release is currently latest; at this writing that is the signed and notarized `0.3.1 (6)` migration release. The command needs macOS 13+, Internet and Terminal, with no developer tools or sudo. It verifies the immutable archive checksum and bundle signature, installs to `~/Applications/sombrero.app`, preserves quarantine/Gatekeeper handling, launches the app, and opens setup after Camera permission. It refuses to replace an existing installation; installed users update through Sparkle. Camera approval is always the user’s decision.
 
 ## Update verification
 
