@@ -496,11 +496,14 @@ let controlMenu=NSMenu()
 countdownCoordinator.menuWillOpen(controlMenu)
 precondition(controlMenu.items.filter { !$0.isSeparatorItem }.map(\.title) == [
     "Come back now", "Back in 4:00:00", "Always on Top", "Show on All Desktops",
-    "Click Through Pet", "Pause Motion", "Size", "Preferences"
-],"Only recovery, timing, and window settings belong in the main control panel")
+    "Click Through Pet", "Pause Motion", "Size", "Preferences", "Quit sombrero"
+],"The shared control-center/right-click menu keeps Quit at the top level")
 let settings=controlMenu.items.first { $0.title == "Preferences" }!.submenu!
 precondition(settings.items.first!.title.hasPrefix("Version ") && !settings.items.first!.isEnabled)
-precondition(["Show Pet","Open Speech Menu","Send Message…","Message Connection…","Message Outbox…","Debug","Quit sombrero"].allSatisfy { title in settings.items.contains { $0.title == title } })
+precondition(["Show Pet","Open Speech Menu","Send Message…","Message Connection…","Message Outbox…","Debug"].allSatisfy { title in settings.items.contains { $0.title == title } })
+precondition(!settings.items.contains { $0.title == "Quit sombrero" })
+precondition(controlMenu.items.last?.keyEquivalent == "q" && controlMenu.items.last?.action == NSSelectorFromString("quit"))
+precondition(settings.items.last?.isSeparatorItem == false)
 precondition(controlMenu.items.first { $0.title == "Size" }!.submenu!.items.count == PetConstants.Size.options.count)
 precondition(controlMenu.items.first { $0.title == "Pause Motion" }!.state == .on)
 countdownDate=countdownDate.addingTimeInterval(3*3600+59*60+45)

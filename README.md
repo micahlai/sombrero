@@ -74,7 +74,7 @@ On macOS 14 or later, the app can optionally request Screen Recording access to 
 | Choose **Come back now** | Recall the duck to the current screen and restore interaction |
 | Choose **Click Through Pet** | Let pointer input pass through the duck; use the menu bar to recover |
 
-The main control menu contains the return countdown, **Always on Top**, **Show on All Desktops**, **Click Through Pet**, **Pause Motion**, and **Size**. The **Preferences** submenu contains visibility controls, messaging settings, the outbox, Bible reading, animation debugging, update controls, version information, and Quit. Update availability depends on how the app was built.
+The control-center menu and the pet's right-click menu contain the return countdown, **Always on Top**, **Show on All Desktops**, **Click Through Pet**, **Pause Motion**, **Size**, **Preferences**, and **Quit sombrero**. Quit is directly available at the bottom, with Command-Q. The **Preferences** submenu contains visibility controls, messaging settings, the outbox, Bible reading, animation debugging, update controls, and version information. Update availability depends on how the app was built.
 
 Use the speech menu to send or show messages, read the day's passage, or send the duck away. **Show message** remains available when the inbox is empty; an unconfigured connection opens setup. Incoming messages and daily passages retain their unread state while the duck is away without automatically recalling it. Only unread incoming messages raise the exclamation mark; the daily passage stays available from the menu.
 

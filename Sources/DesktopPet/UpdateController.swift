@@ -31,6 +31,7 @@ final class UpdateController: NSObject {
     func addMenuItems(to menu: NSMenu) {
 #if SOMBRERO_SPARKLE
         guard let controller else { return }
+        menu.addItem(.separator())
         let check=NSMenuItem(title:"Check for Updates…",action:#selector(checkForUpdates),keyEquivalent:"")
         check.target=self; check.isEnabled=controller.updater.canCheckForUpdates; menu.addItem(check)
         let automatic=NSMenuItem(title:"Automatically Check for Updates",action:#selector(toggleChecks),keyEquivalent:"")
@@ -38,7 +39,7 @@ final class UpdateController: NSObject {
         menu.addItem(automatic)
         let install=NSMenuItem(title:"Automatically Install Updates",action:#selector(toggleInstallation),keyEquivalent:"")
         install.target=self; install.state=controller.updater.automaticallyDownloadsUpdates ? .on : .off
-        menu.addItem(install); menu.addItem(.separator())
+        menu.addItem(install)
 #endif
     }
 #if SOMBRERO_SPARKLE

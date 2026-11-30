@@ -469,6 +469,8 @@ final class PetCoordinator: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         let settings = NSMenuItem(title: "Preferences", action: nil, keyEquivalent: "")
         settings.submenu = makePreferencesMenu(); menu.addItem(settings)
+        menu.addItem(.separator())
+        menu.addItem(item("Quit sombrero", #selector(quit), key: "q"))
         return menu
     }
 
@@ -526,9 +528,7 @@ final class PetCoordinator: NSObject, NSMenuDelegate {
             debugMenu.addItem(item("Finish Current Preview", #selector(finishPreview)))
         }
         debug.submenu = debugMenu; menu.addItem(debug)
-        menu.addItem(.separator())
         updates.addMenuItems(to:menu)
-        menu.addItem(item("Quit sombrero", #selector(quit), key: "q"))
         return menu
     }
 
