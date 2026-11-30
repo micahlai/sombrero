@@ -220,7 +220,7 @@ Server HTTP tests explicitly skip when FastAPI/httpx are missing. A skipped suit
 
 ## Releases and automatic updates
 
-Release tooling supports universal builds, Sparkle-signed update archives, an appcast, a stock-macOS installer, and GitHub Releases. Developer ID signing and notarization are optional when the required credentials are configured. Sparkle signing and Apple notarization serve different purposes; an ad-hoc build remains unnotarized.
+Release tooling supports universal builds, Sparkle-signed update archives, an appcast, a stock-macOS installer, and GitHub Releases. Publishing requires Developer ID Application signing for the configured team and a valid stapled notarization ticket. Local ad-hoc builds remain available for development. Sparkle installs and relaunches automatically when message/photo windows, kept cards, reading, menus, and camera activity are closed; existing user update preferences persist. Upgrading from an older ad-hoc build may require one final manual restart and permission/Keychain approval.
 
 The default source/release repository is `micahlai/sombrero`. Ordinary debug builds have no Sparkle updater. For signing setup, increasing build numbers, preparing artifacts, publication, and the installer command, follow [the release guide](docs/RELEASING.md). Its example version/build numbers are historical; choose unused values greater than the published build.
 

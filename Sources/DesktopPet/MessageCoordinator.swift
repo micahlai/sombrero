@@ -44,6 +44,10 @@ final class MessageCoordinator {
     var isInteracting: Bool {
         pendingComposer || pendingInbox || composer.window.isVisible || inbox?.window.isVisible == true || settings.window.isVisible || outbox.window.isVisible
     }
+    var canRestartForUpdate: Bool {
+        !isInteracting && !pendingCamera && !cameraStarting && !camera.isRunning && !camera.isCapturing
+            && !keptInboxes.contains { $0.window.isVisible }
+    }
 
     init(service: MessageService? = nil, composer: MessageComposerWindow? = nil, draftDirectory: URL? = nil) {
         self.service = service ?? MessageService()

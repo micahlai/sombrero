@@ -9,6 +9,14 @@ export SOMBRERO_VERSION="$1" SOMBRERO_BUILD="$2"
 }
 publish="${3:-}"
 [[ -z "$publish" || "$publish" == '--publish' || "$publish" == '--publish-only' ]] || { echo 'Unknown option.' >&2; exit 1; }
+if [[ "$publish" == '--publish' ]]; then
+    # Fail before building or touching the Sparkle key if Apple signing is absent.
+    SOMBRERO_SIGN_IDENTITY="$(python3 tools/verify-release-signing.py --resolve-identity)"
+    SOMBRERO_NOTARY_PROFILE="$(python3 tools/verify-release-signing.py --notary-profile)"
+    export SOMBRERO_SIGN_IDENTITY SOMBRERO_NOTARY_PROFILE
+    DEVELOPER_DIR="${SOMBRERO_XCODE_DIR:-/Applications/Xcode.app/Contents/Developer}" \
+        xcrun notarytool history --keychain-profile "$SOMBRERO_NOTARY_PROFILE" --output-format json >/dev/null
+fi
 repo="${SOMBRERO_RELEASE_REPO:-micahlai/sombrero}"
 [[ "$repo" =~ '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' ]] || {
     echo 'Use a GitHub repository in OWNER/REPOSITORY format.' >&2; exit 1;
@@ -60,6 +68,9 @@ else
     python3 tools/prepare-release.py "$release_dir" "$repo" "$tag"
 fi
 if [[ -n "$publish" ]]; then
+    # Both routes validate the actual archive. --publish-only needs no private key.
+    DEVELOPER_DIR="${SOMBRERO_XCODE_DIR:-/Applications/Xcode.app/Contents/Developer}" \
+        python3 tools/verify-release-signing.py "$archive"
     # This path intentionally never changes source-repository visibility.
     visibility="$(gh repo view "$repo" --json visibility --jq .visibility)"
     [[ "$visibility" == 'PUBLIC' ]] || { echo 'Release repository must already exist and be public.' >&2; exit 1; }

@@ -65,5 +65,10 @@ template = Path("scripts/install-macos.sh.in").read_text()
 (directory / "release-notes.md").write_text(
     f"sombrero {os.environ['SOMBRERO_VERSION']} ({version}) for Intel and Apple Silicon Macs running macOS 13 or later.\n\n"
     "Includes signed Sparkle updates and one-use message setup. Camera access must be approved on this Mac.\n\n" +
+    "Updates install and relaunch automatically when message/photo windows, kept cards, Bible reading, and menus are closed.\n\n"
+    "Older installed versions may need one final manual quit/relaunch to receive this update.\n\n"
+    "Upgrading from an older ad-hoc-signed build may require one final Camera, Screen Recording, or Keychain approval. "
+    "Keep the existing app and connection; do not delete credentials or reset permissions. "
+    "Later Developer ID-signed releases retain the same application identity.\n\n" +
     ("Developer ID signed; notarization is enabled for this release.\n" if os.environ.get("SOMBRERO_NOTARY_PROFILE") else
      "This build is not notarized. macOS may require approval in System Settings → Privacy & Security before first launch.\n"))

@@ -7,6 +7,8 @@ import Sparkle
 /// dependency-free path and never attempt an unconfigured update check.
 @MainActor
 final class UpdateController: NSObject {
+    var canRestart: () -> Bool = { false }
+    private let restart = UpdateRestartScheduler()
 #if SOMBRERO_SPARKLE
     private var controller: SPUStandardUpdaterController?
 #endif
@@ -18,9 +20,14 @@ final class UpdateController: NSObject {
               URL(string:feed)?.scheme == "https",
               let key=Bundle.main.object(forInfoDictionaryKey:"SUPublicEDKey") as? String,
               Data(base64Encoded:key)?.count == 32 else { return }
-        controller=SPUStandardUpdaterController(startingUpdater:true,updaterDelegate:nil,userDriverDelegate:nil)
+        restart.canRestart = { [weak self] in
+            guard let self else { return false }
+            return self.controller?.updater.automaticallyDownloadsUpdates == true && self.canRestart()
+        }
+        controller=SPUStandardUpdaterController(startingUpdater:true,updaterDelegate:self,userDriverDelegate:nil)
 #endif
     }
+    func stop() { restart.cancel() }
     func addMenuItems(to menu: NSMenu) {
 #if SOMBRERO_SPARKLE
         guard let controller else { return }
@@ -46,3 +53,13 @@ final class UpdateController: NSObject {
     }
 #endif
 }
+
+#if SOMBRERO_SPARKLE
+extension UpdateController: SPUUpdaterDelegate {
+    func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+                 immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+        restart.schedule(immediateInstallHandler)
+        return true
+    }
+}
+#endif

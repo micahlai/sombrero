@@ -84,6 +84,12 @@ final class PetCoordinator: NSObject, NSMenuDelegate {
 
     func start() {
         landingCapture.isEnabled = true
+        updates.canRestart = { [weak self] in
+            guard let self else { return false }
+            return !self.menuTracking && !self.pointerCaptured && !self.suspended && !self.isLaunching
+                && !self.bubble.isVisible && !self.bibleReaderPending && self.bibleSession == nil
+                && self.messaging?.canRestartForUpdate != false && NSApp.modalWindow == nil
+        }
         updates.start()
         configureMessaging()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -127,6 +133,7 @@ final class PetCoordinator: NSObject, NSMenuDelegate {
     }
 
     func stop() {
+        updates.stop()
         cancelEdgeLanding()
         messaging?.stop()
         endBibleReading()

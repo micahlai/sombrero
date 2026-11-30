@@ -63,6 +63,9 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertNotIn("/usr/bin/lipo", text)
         self.assertNotIn("xattr -d", text)
         subprocess.run(["/bin/sh", "-n", str(installer)], check=True)
+        notes = (self.root / "release-notes.md").read_text()
+        self.assertIn("one final Camera, Screen Recording, or Keychain approval", notes)
+        self.assertIn("do not delete credentials or reset permissions", notes)
 
     def test_source_repository_can_host_release_and_installer(self):
         self.feed(url="https://github.com/micahlai/sombrero/releases/download/v0.2.0-2/sombrero.zip")
