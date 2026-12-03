@@ -47,6 +47,7 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
     var onSend: ((NSAttributedString, URL?) -> Void)?
     var onCamera: (() -> Void)?
     var onCapture: (() -> Void)?
+    var onCameraFilterChanged: ((CameraFilter) -> Void)?
     var onCameraDeviceSelected: ((String) -> Void)?
     var onStopCamera: (() -> Void)?
     var onClose: (() -> Void)?
@@ -62,6 +63,10 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
     private let cameraButton = PolaroidButton("Camera", target: nil, action: nil)
     private let captureButton = PolaroidButton("Capture", drawing: .shutter, target: nil, action: nil)
     private let devicePicker = PolaroidCameraPicker()
+    private let previousFilter = PolaroidButton("Previous filter", drawing: .previous, target: nil, action: nil)
+    private let nextFilter = PolaroidButton("Next filter", drawing: .next, target: nil, action: nil)
+    private let filterName = PolaroidStyle.label(CameraFilter.original.rawValue)
+    private var filterIndex = 0
     private let cameraControls = NSView()
     private let topControls = NSView()
     private let attachButton = PolaroidButton("Attach photo or video", drawing: .attachment, target: nil, action: nil)
@@ -98,7 +103,12 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
         devicePicker.menu?.font = AppTypography.font(size: 13)
         devicePicker.setAccessibilityLabel("Choose camera")
         captureButton.target = self; captureButton.action = #selector(capturePhoto)
-        [devicePicker, captureButton].forEach { cameraControls.addSubview($0) }
+        previousFilter.target = self; previousFilter.action = #selector(selectPreviousFilter)
+        nextFilter.target = self; nextFilter.action = #selector(selectNextFilter)
+        filterName.alignment = .center
+        filterName.textColor = PolaroidStyle.ink
+        [devicePicker, previousFilter, filterName, nextFilter].forEach { cameraControls.addSubview($0) }
+        cameraControls.addSubview(captureButton)
         for (title, label, selector) in [("B", "Bold", #selector(toggleBold)), ("I", "Italic", #selector(toggleItalic)), ("U", "Underline", #selector(toggleUnderline))] {
             let button = PolaroidButton(title, target: self, action: selector)
             button.setAccessibilityLabel(label); button.toolTip = label
@@ -130,8 +140,13 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
         removeButton.frame = NSRect(x: 121, y: 0, width: 25, height: height)
         let cameraX: CGFloat = attachmentURL == nil ? 128 : 152
         cameraControls.frame = NSRect(x: cameraX, y: 0, width: topControls.bounds.width-cameraX, height: height)
-        devicePicker.frame = NSRect(x: 0, y: 0, width: max(50,cameraControls.bounds.width-37), height: height)
-        captureButton.frame = NSRect(x: cameraControls.bounds.width-31, y: -3, width: 31, height: height+6)
+        let shutterX = cameraControls.bounds.width - 31
+        let filterX = shutterX - 150
+        devicePicker.frame = NSRect(x: 0, y: 0, width: filterX - 4, height: height)
+        previousFilter.frame = NSRect(x: filterX, y: -3, width: 25, height: height + 6)
+        filterName.frame = NSRect(x: filterX + 25, y: 0, width: 96, height: height - 3)
+        nextFilter.frame = NSRect(x: filterX + 121, y: -3, width: 25, height: height + 6)
+        captureButton.frame = NSRect(x: shutterX, y: -3, width: 31, height: height + 6)
         scroll.frame = paper.writingRect
         editor.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(scroll.contentSize.height,editor.frame.height)))
         let footer = paper.footerRect
@@ -195,12 +210,14 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
             devicePicker.lastItem?.representedObject = device.id
             if device.id == selectedID { devicePicker.select(devicePicker.lastItem) }
         }
+        devicePicker.toolTip = devicePicker.selectedItem?.title
         updateAvailability()
     }
 
     func setCameraPreviewActive(_ active: Bool, ready: Bool = false) {
         cameraActive = active; cameraReady = ready
         cameraPreviewHost.isHidden = !active
+        [previousFilter, filterName, nextFilter].forEach { $0.isHidden = !active }
         cameraButton.title = active ? "Stop" : (attachmentURL == nil ? "Camera" : "Retake")
         cameraButton.setAccessibilityLabel(active ? "Stop camera" : "Start camera")
         if active { media.pause() }
@@ -235,6 +252,8 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
         removeButton.isEnabled = attachmentURL != nil && !busy
         cameraButton.isEnabled = !busy
         captureButton.isEnabled = cameraActive && cameraReady && !busy
+        previousFilter.isEnabled = captureButton.isEnabled
+        nextFilter.isEnabled = captureButton.isEnabled
         attachButton.isEnabled = !busy
         devicePicker.isEnabled = cameraActive && cameraReady && !busy && devicePicker.numberOfItems > 1
         formatButtons.forEach { $0.isEnabled = !busy }
@@ -266,6 +285,19 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
     }
     @objc private func closeWindow() { window.close() }
     @objc private func capturePhoto() { guard captureButton.isEnabled else { return }; onCapture?() }
+    @objc private func selectPreviousFilter() { cycleFilter(by: -1) }
+    @objc private func selectNextFilter() { cycleFilter(by: 1) }
+
+    private func cycleFilter(by offset: Int) {
+        guard captureButton.isEnabled else { return }
+        let filters = CameraFilter.allCases
+        filterIndex = (filterIndex + offset + filters.count) % filters.count
+        let filter = filters[filterIndex]
+        filterName.stringValue = filter.rawValue
+        NSAccessibility.post(element: filterName, notification: .titleChanged)
+        onCameraFilterChanged?(filter)
+    }
+
     @objc private func stopCamera() { onStopCamera?(); setCameraPreviewActive(false) }
     @objc private func changeCameraDevice() {
         if let id = devicePicker.selectedItem?.representedObject as? String { onCameraDeviceSelected?(id) }
@@ -323,6 +355,7 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
     private let text = NSTextView()
     private let paper = PolaroidCanvas()
     private let heading = PolaroidStyle.label(size: 11)
+    private let timestamp = PolaroidStyle.label(size: 11)
     private let count = PolaroidStyle.label(size: 12)
     private let status = PolaroidStyle.label(size: 11)
     private let previous = PolaroidButton("Previous", drawing: .previous, target: nil, action: nil)
@@ -353,7 +386,7 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
         text.isEditable = false; text.isSelectable = true; text.isRichText = true; text.importsGraphics = false
         text.setAccessibilityLabel("Message")
         scroll = PolaroidStyle.scroll(for: text); paper.addSubview(scroll)
-        [heading,count,status,previous,next,retry,keep,close,topClose].forEach { paper.addSubview($0) }
+        [heading,timestamp,count,status,previous,next,retry,keep,close,topClose].forEach { paper.addSubview($0) }
         count.alignment = .center
         previous.target = self; previous.action = #selector(previousMessage)
         next.target = self; next.action = #selector(nextMessage)
@@ -376,7 +409,13 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
         next.frame = NSRect(x:top.midX+51,y:top.minY,width:24,height:top.height)
         retry.frame = NSRect(x:top.maxX-50,y:top.minY,width:50,height:top.height)
         let footer=paper.footerRect
-        heading.frame = NSRect(x:footer.minX,y:footer.minY+5,width:footer.width-130,height:18)
+        let metadataWidth = footer.width - 130
+        let spacing: CGFloat = 4
+        // AppKit reserves extra room for the truncation glyph in these labels.
+        let timestampWidth = min(metadataWidth - spacing, ceil(timestamp.intrinsicContentSize.width) + 12)
+        let senderWidth = min(metadataWidth - timestampWidth - spacing, ceil(heading.intrinsicContentSize.width) + 10)
+        heading.frame = NSRect(x: footer.minX, y: footer.minY + 5, width: senderWidth, height: 18)
+        timestamp.frame = NSRect(x: heading.frame.maxX + spacing, y: footer.minY + 5, width: timestampWidth, height: 18)
         close.frame = NSRect(x:footer.maxX-62,y:footer.minY,width:64,height:footer.height)
         keep.frame = NSRect(x:footer.maxX-125,y:footer.minY,width:60,height:footer.height)
         status.frame=paper.statusRect
@@ -425,12 +464,19 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) { notifyPresentedIfReady() }
     private var selectedMessage: ChatMessage? { messages.indices.contains(selection) ? messages[selection] : nil }
     private func updateHeading() {
-        guard let message = selectedMessage else { heading.stringValue = ""; return }
-        let receipt=message.senderID == currentDeviceID ? (message.readAt == nil ? " · Sent" : " · Read") : ""
-        let sender=message.senderID == currentDeviceID ? "You" : message.displaySenderName ?? "Your person"
-        heading.stringValue = sender+" · "+DateFormatter.localizedString(from:message.createdAt,dateStyle:.medium,timeStyle:.none)+receipt
-        heading.toolTip = "\(sender) · \(DateFormatter.localizedString(from:message.createdAt,dateStyle:.medium,timeStyle:.short))\(receipt)"
-        heading.lineBreakMode = .byTruncatingTail
+        if let message = selectedMessage {
+            let isSent = message.senderID == currentDeviceID
+            let sender = isSent ? "You" : message.displaySenderName ?? "Your person"
+            let receipt = isSent ? (message.readAt == nil ? " · Sent" : " · Read") : ""
+            heading.stringValue = sender + receipt
+            timestamp.stringValue = DateFormatter.localizedString(from: message.createdAt, dateStyle: .medium, timeStyle: .short)
+            heading.toolTip = heading.stringValue
+            timestamp.toolTip = timestamp.stringValue
+        } else {
+            heading.stringValue = ""; heading.toolTip = nil
+            timestamp.stringValue = ""; timestamp.toolTip = nil
+        }
+        paper.needsLayout = true
     }
     private func updateNavigation() {
         previous.isEnabled = selection > 0

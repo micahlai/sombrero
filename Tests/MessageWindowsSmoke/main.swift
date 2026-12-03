@@ -1,5 +1,6 @@
 import AppKit
 import AVKit
+import CoreImage
 import PetCore
 import PetAssets
 let app=NSApplication.shared
@@ -34,8 +35,25 @@ for width:CGFloat in [420,500,650] {
 composer.window.setContentSize(PolaroidStyle.size); paper.layoutSubtreeIfNeeded()
 composer.setCameraDevices([("built-in","FaceTime camera"),("continuity","iPhone camera")],selectedID:"built-in")
 composer.setCameraPreviewActive(true,ready:true)
+let cameraButtons = descendants(paper).compactMap { $0 as? NSButton }
+let previousFilter = cameraButtons.first { $0.title == "Previous filter" }!
+let nextFilter = cameraButtons.first { $0.title == "Next filter" }!
+let filterLabels = descendants(paper).compactMap { $0 as? NSTextField }
+var selectedFilters: [CameraFilter] = []
+composer.onCameraFilterChanged = { selectedFilters.append($0) }
+previousFilter.performClick(nil)
+precondition(selectedFilters == [.xRay] && filterLabels.contains { $0.stringValue == "X-Ray" })
+nextFilter.performClick(nil)
+for _ in 1..<CameraFilter.allCases.count { nextFilter.performClick(nil) }
+precondition(Array(selectedFilters.dropFirst()) == CameraFilter.allCases)
+precondition(selectedFilters.count == 32)
+nextFilter.performClick(nil) // Original
+nextFilter.performClick(nil) // Bulge
 try snapshot(paper,name:"polaroid-camera")
+composer.setCameraPreviewActive(true, ready: false)
+precondition(!previousFilter.isEnabled && !nextFilter.isEnabled)
 composer.setCameraPreviewActive(false)
+precondition(previousFilter.isHidden && nextFilter.isHidden)
 let buttons=descendants(composer.window.contentView!).compactMap { $0 as? NSButton }
 let send=buttons.first { $0.title=="Send" }!, capture=buttons.first { $0.title=="Capture" }!
 precondition(sends==0 && composer.hasDraft && send.isEnabled)
@@ -59,7 +77,12 @@ let inbox=MessageInboxWindow(currentDeviceID:"self")
 var presented:[String]=[]
 inbox.onPresented={ presented.append($0.id) }
 inbox.show(messages:[message]); inbox.window.contentView!.layoutSubtreeIfNeeded()
-precondition(descendants(inbox.window.contentView!).compactMap { $0 as? NSTextField }.contains { $0.stringValue.hasPrefix("Micah · ") },"The Polaroid must show the server-provided sender")
+let inboxLabels = descendants(inbox.window.contentView!).compactMap { $0 as? NSTextField }
+precondition(inboxLabels.contains { $0.stringValue == "Micah" }, "Show the server-provided sender")
+let expectedTimestamp = DateFormatter.localizedString(from: now, dateStyle: .medium, timeStyle: .short)
+precondition(inboxLabels.contains { $0.stringValue == expectedTimestamp && $0.frame.width >= $0.intrinsicContentSize.width },
+             "Show the localized message date and time without clipping")
+try snapshot(inbox.window.contentView!, name: "polaroid-timestamp")
 RunLoop.main.run(until:Date().addingTimeInterval(0.05))
 precondition(presented==["one"])
 inbox.window.close()
@@ -120,3 +143,24 @@ if !presented.contains("video") {
     print("SKIP positive video playback: native VideoToolbox decoder returned -12911 in this environment; failed video correctly stays unread. Verify playback from the desktop app.")
 } else { print("PASS viewer: cached MP4 prepares successfully and emits read only after media is ready") }
 inbox.window.close()
+
+
+let extent = CGRect(x: 0, y: 0, width: 160, height: 120)
+let checker = CIFilter(name: "CICheckerboardGenerator", parameters: [
+    kCIInputColor0Key: CIColor(red: 0.95, green: 0.22, blue: 0.40),
+    kCIInputColor1Key: CIColor(red: 0.15, green: 0.80, blue: 0.60),
+    kCIInputWidthKey: 13
+])!.outputImage!.cropped(to: extent)
+let context = CIContext(options: [.cacheIntermediates: false])
+let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+let originalJPEG = context.jpegRepresentation(of: checker, colorSpace: colorSpace)!
+let filters = CameraFilter.allCases.filter { $0 != .original }
+precondition(filters.count == 30 && Set(filters.map(\.rawValue)).count == 30)
+for filter in filters {
+    let filtered = filter.apply(to: checker)
+    precondition(filtered.extent == extent, "\(filter.rawValue) changed the photo's dimensions")
+    guard let jpeg = context.jpegRepresentation(of: filtered, colorSpace: colorSpace), jpeg != originalJPEG else {
+        preconditionFailure("\(filter.rawValue) must render as a distinct, encodable image")
+    }
+}
+print("PASS camera filters: 30 named effects render to JPEG and the composer cycles through all of them")
