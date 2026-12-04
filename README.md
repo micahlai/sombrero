@@ -60,7 +60,7 @@ Launch the packaged `.app` for normal use so macOS sees its permission descripti
 
 The current startup flow requires Camera approval before the duck appears. Camera authorization alone does not start capture: preview begins when you open the camera in the message composer, and a captured photo is sent only when you press **Send**.
 
-On macOS 14 or later, the app can optionally request Screen Recording access to detect horizontal landing edges from narrow screen crops. These crops remain in memory and are not saved or uploaded. If permission is denied, capture fails, or the system is macOS 13, the app uses geometric placement instead. You can revisit the grant through **Preferences → Allow Screen Edge Detection…** when available.
+On macOS 14 or later, you can grant Screen Recording access through **Preferences → Allow Screen Edge Detection…** to detect horizontal landing edges from narrow screen crops. These crops remain in memory and are not saved or uploaded. If permission is denied, capture fails, or the system is macOS 13, the app uses geometric placement instead. Startup and automatic landings never request this permission.
 
 ## Using the duck
 

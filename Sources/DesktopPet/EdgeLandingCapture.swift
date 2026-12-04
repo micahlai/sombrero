@@ -8,7 +8,6 @@ import PetCore
 final class EdgeLandingCapture {
     typealias Capture = (CGRect, @escaping (CGImage?) -> Void) -> Void
     var isEnabled = false
-    private var requestedPermission = false
     private let captureOverride: Capture?
 
     init(capture: Capture? = nil) { captureOverride = capture }
@@ -19,7 +18,7 @@ final class EdgeLandingCapture {
     }
 
     func requestPermission() {
-        requestedPermission = true
+        guard canRequestPermission else { return }
         _ = CGRequestScreenCaptureAccess()
     }
 
@@ -34,14 +33,7 @@ final class EdgeLandingCapture {
         if let captureOverride { captureOverride(rect,analyze); return true }
         guard isEnabled else { return false }
         guard #available(macOS 14, *) else { return false }
-        if !CGPreflightScreenCaptureAccess() {
-            if !requestedPermission {
-                requestedPermission = true
-                // Keep the first entrance independent of the permission dialog.
-                DispatchQueue.main.async { [weak self] in self?.requestPermission() }
-            }
-            return false
-        }
+        guard CGPreflightScreenCaptureAccess() else { return false }
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(rect) }),
               let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
         let local = CGRect(x:rect.minX-screen.frame.minX,y:screen.frame.maxY-rect.maxY,width:rect.width,height:rect.height)

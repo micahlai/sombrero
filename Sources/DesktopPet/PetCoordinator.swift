@@ -97,7 +97,6 @@ final class PetCoordinator: NSObject, NSMenuDelegate {
             button.image = AppArtwork.controlBarIcon
                 ?? NSImage(systemSymbolName: "square.fill", accessibilityDescription: "sombrero controls")
             button.image?.isTemplate = true
-            button.toolTip = "sombrero — show, hide, or recover your companion"
         }
         refreshDailyBible()
         statusItem.menu = makeMenu()
@@ -340,8 +339,10 @@ final class PetCoordinator: NSObject, NSMenuDelegate {
     private func updateNotificationStatus() {
         petView.needsDisplay=true
         let unread=messaging?.unreadCount ?? 0
-        if unread>0 { statusItem?.button?.toolTip="sombrero — \(unread) unread message\(unread == 1 ? "" : "s")" }
-        else { statusItem?.button?.toolTip="sombrero — show, hide, or recover your companion" }
+        let label = unread > 0
+            ? "sombrero — \(unread) unread message\(unread == 1 ? "" : "s")"
+            : "sombrero — show, hide, or recover your companion"
+        statusItem?.button?.setAccessibilityLabel(label)
     }
 
     private func activeDailyVerse(at date: Date? = nil) -> BibleVerse? {
