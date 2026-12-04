@@ -46,7 +46,8 @@ precondition(selectedFilters == [.xRay] && filterLabels.contains { $0.stringValu
 nextFilter.performClick(nil)
 for _ in 1..<CameraFilter.allCases.count { nextFilter.performClick(nil) }
 precondition(Array(selectedFilters.dropFirst()) == CameraFilter.allCases)
-precondition(selectedFilters.count == 32)
+let thermalGroup: [CameraFilter] = [.thermal, .ember, .glacier, .ultraviolet, .aurora, .magma, .xRay]
+precondition(Array(selectedFilters.suffix(thermalGroup.count)) == thermalGroup)
 nextFilter.performClick(nil) // Original
 nextFilter.performClick(nil) // Bulge
 try snapshot(paper,name:"polaroid-camera")
@@ -171,12 +172,16 @@ let context = CIContext(options: [.cacheIntermediates: false])
 let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 let originalJPEG = context.jpegRepresentation(of: checker, colorSpace: colorSpace)!
 let filters = CameraFilter.allCases.filter { $0 != .original }
-precondition(filters.count == 30 && Set(filters.map(\.rawValue)).count == 30)
+precondition(Set(filters.map(\.rawValue)).count == filters.count)
+var thermalRenders = Set<Data>()
 for filter in filters {
     let filtered = filter.apply(to: checker)
     precondition(filtered.extent == extent, "\(filter.rawValue) changed the photo's dimensions")
     guard let jpeg = context.jpegRepresentation(of: filtered, colorSpace: colorSpace), jpeg != originalJPEG else {
         preconditionFailure("\(filter.rawValue) must render as a distinct, encodable image")
     }
+    if thermalGroup.dropLast().contains(filter) {
+        precondition(thermalRenders.insert(jpeg).inserted, "\(filter.rawValue) must have a distinct palette")
+    }
 }
-print("PASS camera filters: 30 named effects render to JPEG and the composer cycles through all of them")
+print("PASS camera filters: \(filters.count) named effects render to JPEG and the thermal palettes appear together in order")

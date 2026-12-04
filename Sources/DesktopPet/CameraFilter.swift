@@ -32,6 +32,11 @@ enum CameraFilter: String, CaseIterable {
     case emerald = "Emerald"
     case violet = "Violet"
     case thermal = "Thermal"
+    case ember = "Ember"
+    case glacier = "Glacier"
+    case ultraviolet = "Ultraviolet"
+    case aurora = "Aurora"
+    case magma = "Magma"
     case xRay = "X-Ray"
 
     var tracksFace: Bool {
@@ -39,6 +44,28 @@ enum CameraFilter: String, CaseIterable {
         case .spaceAlien, .noseTwirl, .chipmunk, .blockhead, .bugOut, .frog: return true
         default: return false
         }
+    }
+
+    // Each palette maps shadows through midtones to highlights.
+    private static let emberRamp = colorRamp([0x170507, 0x671013, 0xCA3210, 0xFF9E24, 0xFFF4BD])
+    private static let glacierRamp = colorRamp([0x050D2B, 0x163C85, 0x247DD2, 0x57E4F4, 0xE9FCFF])
+    private static let ultravioletRamp = colorRamp([0x120625, 0x472093, 0x992AC7, 0xFB5FDC, 0xFFDFEF])
+    private static let auroraRamp = colorRamp([0x071526, 0x214B80, 0x1BB3A0, 0x82EB64, 0xFBFFD0])
+    private static let magmaRamp = colorRamp([0x08051B, 0x331274, 0xB71976, 0xF76631, 0xFFEA6B])
+
+    private static func colorRamp(_ colors: [UInt32]) -> CIImage {
+        let pixels = colors.flatMap { color -> [UInt8] in
+            [UInt8(truncatingIfNeeded: color >> 16), UInt8(truncatingIfNeeded: color >> 8),
+             UInt8(truncatingIfNeeded: color), 255]
+        }
+        return CIImage(bitmapData: Data(pixels), bytesPerRow: pixels.count,
+                       size: CGSize(width: colors.count, height: 1), format: .RGBA8,
+                       colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+    }
+
+    private func applyColorRamp(_ ramp: CIImage, to image: CIImage) -> CIImage {
+        image.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0])
+            .applyingFilter("CIColorMap", parameters: [kCIInputGradientImageKey: ramp])
     }
 
     // Map a rounded face toward a square while fading the warp into the surrounding image.
@@ -151,6 +178,11 @@ enum CameraFilter: String, CaseIterable {
         case .emerald: output = tone(CIColor(red: 0.28, green: 0.77, blue: 0.57), intensity: 0.7)
         case .violet: output = tone(CIColor(red: 0.59, green: 0.43, blue: 0.92), intensity: 0.75)
         case .thermal: output = image.applyingFilter("CIThermal")
+        case .ember: output = applyColorRamp(Self.emberRamp, to: image)
+        case .glacier: output = applyColorRamp(Self.glacierRamp, to: image)
+        case .ultraviolet: output = applyColorRamp(Self.ultravioletRamp, to: image)
+        case .aurora: output = applyColorRamp(Self.auroraRamp, to: image)
+        case .magma: output = applyColorRamp(Self.magmaRamp, to: image)
         case .xRay: output = image.applyingFilter("CIXRay")
         }
         return output.cropped(to: extent)
