@@ -116,11 +116,27 @@ for width:CGFloat in [120,160,240,500] {
     let canvas=inbox.window.contentView as! PolaroidCanvas
     canvas.layoutSubtreeIfNeeded()
     precondition(abs(canvas.convert(NSSize(width:18,height:18),to:nil).width-18*width/500)<0.01,"Font and all artwork scale with the miniature card")
-    let writer=descendants(canvas).compactMap { $0 as? NSScrollView }.first!
+    let writer=descendants(canvas).compactMap { $0 as? NSTextView }.first!
     precondition(canvas.bounds.contains(writer.frame) && writer.frame.minY>canvas.mediaRect.maxY)
     if width==120 { try snapshot(canvas,name:"polaroid-miniature") }
 }
 let other=MessageInboxWindow(currentDeviceID:"self")
+let longBody = RichMessageBody(runs: [RichTextRun(text: String(repeating: "A long handwritten line with several words.\n", count: 48),
+                                                bold: true, italic: true, underline: true)])
+let sent = ChatMessage(id:"sent", pairID:"pair", senderID:"self", recipientID:"peer", clientRequestID:"sent",
+                       body:longBody, attachment:nil, createdAt:now)
+other.show(messages:[sent])
+other.window.contentView!.layoutSubtreeIfNeeded()
+let fitted = descendants(other.window.contentView!).compactMap { $0 as? NSTextView }.first!
+precondition(fitted.enclosingScrollView == nil && fitted.bounds.height > fitted.frame.height)
+let fittedLayout = fitted.layoutManager!
+fittedLayout.ensureLayout(for: fitted.textContainer!)
+precondition(max(fittedLayout.usedRect(for: fitted.textContainer!).maxY, fittedLayout.extraLineFragmentRect.maxY)
+             + 2 * fitted.textContainerInset.height <= fitted.bounds.height)
+precondition(MessageRichText.body(from: fitted.attributedString()) == longBody)
+other.setMessages([message])
+precondition(fitted.bounds.size == fitted.frame.size, "Short captions return to full size")
+print("PASS long sent caption fits the card with rich formatting and no scrolling")
 other.show(messages:[message]); other.window.close()
 precondition(inbox.window.isVisible,"Opening/closing another viewer must not dismiss a kept card")
 inbox.window.setContentSize(NSSize(width:600,height:600*1384/1140))

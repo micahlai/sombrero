@@ -364,7 +364,6 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
     private let keep = PolaroidButton("Keep", drawing: .send, target: nil, action: nil)
     private let close = PolaroidButton("Close", target: nil, action: nil)
     private let topClose = PolaroidButton("Close", drawing: .close, target: nil, action: nil)
-    private var scroll: NSScrollView!
     private var messages: [ChatMessage] = []
     private var selection = 0
     private var active = false
@@ -385,7 +384,13 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
         media.translatesAutoresizingMaskIntoConstraints = true; paper.addSubview(media)
         text.isEditable = false; text.isSelectable = true; text.isRichText = true; text.importsGraphics = false
         text.setAccessibilityLabel("Message")
-        scroll = PolaroidStyle.scroll(for: text); paper.addSubview(scroll)
+        text.drawsBackground = false
+        text.isVerticallyResizable = false
+        text.isHorizontallyResizable = false
+        text.textContainerInset = NSSize(width: 1, height: 3)
+        text.textContainer?.widthTracksTextView = false
+        text.textContainer?.heightTracksTextView = false
+        paper.addSubview(text)
         [heading,timestamp,count,status,previous,next,retry,keep,close,topClose].forEach { paper.addSubview($0) }
         count.alignment = .center
         previous.target = self; previous.action = #selector(previousMessage)
@@ -400,8 +405,11 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
     }
 
     private func layoutPaper() {
-        media.frame = paper.mediaRect; scroll.frame = paper.writingRect
-        text.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(scroll.contentSize.height,text.frame.height)))
+        media.frame = paper.mediaRect
+        if text.frame != paper.writingRect {
+            text.frame = paper.writingRect
+            fitMessageText()
+        }
         let top = paper.controlsRect
         topClose.frame = NSRect(x:top.minX,y:top.minY,width:22,height:top.height)
         previous.frame = NSRect(x:top.midX-75,y:top.minY,width:24,height:top.height)
@@ -419,6 +427,33 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
         close.frame = NSRect(x:footer.maxX-62,y:footer.minY,width:64,height:footer.height)
         keep.frame = NSRect(x:footer.maxX-125,y:footer.minY,width:60,height:footer.height)
         status.frame=paper.statusRect
+    }
+
+    private func fitMessageText() {
+        guard let layout = text.layoutManager, let container = text.textContainer else { return }
+        let size = text.frame.size
+        guard size.width > 0, size.height > 0 else { return }
+        // Scale the selectable text as a unit so styled runs and line breaks
+        // keep their proportions, even on a card with many explicit newlines.
+        func fits(at scale: CGFloat) -> Bool {
+            let width = size.width / scale - 2 * text.textContainerInset.width
+            container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+            layout.ensureLayout(for: container)
+            let height = max(layout.usedRect(for: container).maxY, layout.extraLineFragmentRect.maxY)
+            return height + 2 * text.textContainerInset.height <= size.height / scale
+        }
+        var scale: CGFloat = 1
+        if !fits(at: scale) {
+            repeat { scale /= 2 } while !fits(at: scale)
+            var upper = scale * 2
+            for _ in 0..<8 {
+                let candidate = (scale + upper) / 2
+                if fits(at: candidate) { scale = candidate } else { upper = candidate }
+            }
+            _ = fits(at: scale)
+        }
+        text.setBoundsSize(NSSize(width: size.width / scale, height: size.height / scale))
+        text.setBoundsOrigin(.zero)
     }
 
     func show(messages: [ChatMessage], selectedID: String? = nil) {
@@ -494,6 +529,7 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
             text.string = ""; media.clear(message: "A message will appear here when it arrives."); return
         }
         text.textStorage?.setAttributedString(MessageRichText.attributed(from: message.body))
+        fitMessageText()
         if message.attachment != nil {
             media.clear(message: "Loading attachment…"); onAttachmentNeeded?(message)
         } else {
