@@ -6,6 +6,9 @@ public enum MessageArtwork {
     public static let polaroid: NSImage? = {
         resource("Polaroid/polaroid-frame.png").flatMap { NSImage(contentsOf:$0) }
     }()
+    public static func galleryImage(named name: String) -> NSImage? {
+        resource("Polaroid/\(name).png").flatMap { NSImage(contentsOf: $0) }
+    }
     private static func resource(_ path: String) -> URL? {
         let bases = [Bundle.main.resourceURL, Bundle.main.bundleURL,
                      Bundle.main.executableURL?.deletingLastPathComponent()].compactMap { $0 }

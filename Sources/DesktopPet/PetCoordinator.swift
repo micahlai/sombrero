@@ -254,6 +254,11 @@ final class PetCoordinator: NSObject, NSMenuDelegate {
         else { showBubble() }
     }
 
+    func openDialogueMenu() {
+        guard !bubble.wantsOpen, !bibleReaderPending else { return }
+        showBubble()
+    }
+
     private func showBubble() {
         refreshDailyBible()
         guard !bibleReaderPending else { return }

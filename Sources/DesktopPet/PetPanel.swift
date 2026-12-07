@@ -115,7 +115,9 @@ final class SpriteView: NSView {
     override func mouseUp(with event: NSEvent) {
         pointerOrigin = nil; windowOrigin = nil
         coordinator?.endPointerGesture()
-        if !didDrag { coordinator?.toggleBubble() }
+        guard !didDrag else { return }
+        if event.clickCount == 2 { coordinator?.openDialogueMenu() }
+        else if event.clickCount == 1 { coordinator?.toggleBubble() }
     }
     override func rightMouseDown(with event: NSEvent) { coordinator?.showContextMenu(event: event, view: self) }
 }
