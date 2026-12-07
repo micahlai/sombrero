@@ -16,3 +16,7 @@ server/data/
 server/media/
 server/credentials/
 server/.env
+
+# Generated iOS Xcode project and per-user settings.
+mobile/Sombrero.xcodeproj/
+mobile/Info.plist

@@ -82,7 +82,7 @@ Window ordering follows macOS behavior. Fullscreen apps, Spaces, Stage Manager, 
 
 ## Messaging
 
-Messaging is a self-hosted, private two-device service using FastAPI, SQLite, and separate media files. Each Mac has its own bearer credential; the server derives sender, peer, and pair identity from that credential. It offers no public account registration or third-device enrollment.
+Messaging is a self-hosted service for two people. Each person can use their Mac and one enrolled iPhone, with separate credentials and one shared conversation. See the [iPhone setup instructions](mobile/README.md).
 
 ### Connect a Mac
 

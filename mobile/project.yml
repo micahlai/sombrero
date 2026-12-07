@@ -1,0 +1,70 @@
+name: Sombrero
+options:
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+targets:
+  PetCore:
+    type: framework.static
+    platform: iOS
+    sources:
+      - ../Sources/PetCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.micahlai.sombrero.mobile.core
+        GENERATE_INFOPLIST_FILE: YES
+        DEFINES_MODULE: YES
+  Sombrero:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+      - ../Sources/DesktopPet/CameraFilter.swift
+      - ../Sources/DesktopPet/DailyBibleStore.swift
+      - ../Sources/DesktopPet/MessageCredentials.swift
+      - ../Sources/DesktopPet/MessageDraftStore.swift
+      - ../Sources/DesktopPet/MessageService.swift
+      - ../Sources/DesktopPet/MessageStore.swift
+      - ../Sources/DesktopPet/PhotoStroke.swift
+      - ../Sources/PetAssets/BibleLibrary.swift
+      - ../Sources/PetAssets/SpriteLibrary.swift
+      - path: ../Sources/PetAssets/Resources/FinalDuck
+        type: folder
+        buildPhase: resources
+      - path: ../Sources/PetAssets/Resources/Notifications
+        type: folder
+        buildPhase: resources
+      - path: ../Sources/PetAssets/Resources/Polaroid
+        type: folder
+        buildPhase: resources
+      - path: ../Sources/PetAssets/Resources/Fonts
+        type: folder
+        buildPhase: resources
+      - path: ../Sources/PetAssets/Resources/Bible
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: PetCore
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.micahlai.sombrero.mobile
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Sombrero
+        LSRequiresIPhoneOS: true
+        NSCameraUsageDescription: Take a photo when you choose Camera in a Sombrero message.
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+schemes:
+  Sombrero:
+    build:
+      targets:
+        Sombrero: all

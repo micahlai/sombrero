@@ -63,6 +63,34 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(response.json()["token"], self.fixture.clients[1]["token"])
         self.assertEqual(self.api.post("/v1/enrollments/redeem", headers=headers).status_code, 401)
 
+    def test_both_phones_and_macs_share_named_history_media_and_read_state(self):
+        from sombrero_server.enrollment import create_phone_code
+
+        history = self.api.post("/v1/messages", json=self.fixture.message("From Mac"), headers=self.first).json()
+        devices = [self.first, self.second]
+        for account in ("Micah", "Angela"):
+            code = create_phone_code(self.fixture.store, account, "https://example.net")
+            enrolled = self.api.post("/v1/enrollments/redeem", headers={"Authorization": "Bearer " + code})
+            self.assertEqual(enrolled.status_code, 200)
+            devices.append({"Authorization": "Bearer " + enrolled.json()["token"]})
+        self.assertEqual(self.api.get("/v1/me", headers=devices[2]).json()["deviceID"], self.fixture.first)
+        self.assertEqual(self.api.get("/v1/me", headers=devices[3]).json()["deviceID"], self.fixture.second)
+
+        upload = self.api.post("/v1/attachments", content=test_store.PNG, headers={**devices[2], "Content-Type": "image/png"})
+        self.assertEqual(upload.status_code, 200)
+        attachment = upload.json()["id"]
+        payload = self.fixture.message("From iPhone", attachmentID=attachment)
+        micah = self.api.post("/v1/messages", json=payload, headers=devices[2]).json()
+        angela = self.api.post("/v1/messages", json=self.fixture.message("Reply"), headers=devices[3]).json()
+        self.assertEqual((micah["senderName"], angela["senderName"]), ("Micah", "Angela"))
+        read = self.api.put("/v1/messages/" + micah["id"] + "/read", headers=devices[3])
+        self.assertIsNotNone(read.json()["readAt"])
+        for device in devices:
+            messages = [item["message"] for item in self.api.get("/v1/sync", headers=device).json()["changes"]]
+            self.assertEqual([m["id"] for m in messages], [history["id"], micah["id"], angela["id"], micah["id"]])
+            self.assertEqual(messages[-1]["readAt"], read.json()["readAt"])
+            self.assertEqual(self.api.get("/v1/attachments/" + attachment, headers=device).content, test_store.PNG)
+
     def test_missing_volume_is_503_and_does_not_lose_text_messages(self):
         marker = self.fixture.media / ".sombrero-volume"
         marker.unlink()

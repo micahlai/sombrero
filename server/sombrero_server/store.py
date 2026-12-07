@@ -77,6 +77,9 @@ class Store:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS phone_installations (
+                    id TEXT PRIMARY KEY, account_id TEXT NOT NULL UNIQUE, token_sha256 TEXT NOT NULL UNIQUE
+                );
                 CREATE TABLE IF NOT EXISTS attachments (
                     id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, client_upload_id TEXT,
                     media_type TEXT NOT NULL, byte_count INTEGER NOT NULL,
@@ -142,6 +145,10 @@ class Store:
         for device_id, device in self.devices.items():
             if hmac.compare_digest(digest, device["tokenSHA256"]):
                 return device_id
+        with self.connect() as db:
+            phone = db.execute("SELECT account_id FROM phone_installations WHERE token_sha256=?", (digest,)).fetchone()
+            if phone and phone["account_id"] in self.devices:
+                return phone["account_id"]
         raise ServiceError(401, "Invalid device credential")
 
     def identity(self, device: str) -> dict:
@@ -150,12 +157,13 @@ class Store:
     def peer(self, device: str) -> str:
         return next(d for d in self.devices if d != device)
 
+    def account_name(self, account: str) -> str:
+        label = self.devices.get(account, {}).get("label", "")
+        return " ".join(label.split())[:80] if isinstance(label, str) else ""
+
     def with_sender_name(self, message: dict) -> dict:
-        # Display names come from the authenticated device configuration, never
-        # client-supplied message fields. This also decorates pre-upgrade history.
-        label = self.devices.get(message["senderID"], {}).get("label", "")
-        name = " ".join(label.split())[:80] if isinstance(label, str) else ""
-        return {**message, "senderName": name or "Your person"}
+        # Resolve names from the same account for both devices, including historical messages.
+        return {**message, "senderName": self.account_name(message["senderID"]) or "Your person"}
 
     @staticmethod
     def validate_body(body: Any) -> dict:

@@ -558,7 +558,7 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
     private func updateHeading() {
         if let message = selectedMessage {
             let isSent = message.senderID == currentDeviceID
-            let sender = isSent ? "You" : message.displaySenderName ?? "Your person"
+            let sender = message.displaySenderName ?? (isSent ? "You" : "Your person")
             let receipt = isSent ? (message.readAt == nil ? " · Sent" : " · Read") : ""
             heading.stringValue = sender + receipt
             timestamp.stringValue = DateFormatter.localizedString(from: message.createdAt, dateStyle: .medium, timeStyle: .short)

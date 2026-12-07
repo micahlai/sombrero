@@ -1,6 +1,6 @@
 # sombrero messaging service
 
-Private two-device message/photo transport, using FastAPI, SQLite and immutable media files. Native clients authenticate with separate random credentials; the server stores only their SHA-256 hashes. No public account registration or third-device endpoint exists.
+Private message and photo transport for two people, using FastAPI, SQLite and immutable media files. Each person can connect their existing Mac and one individually enrolled iPhone. Native clients authenticate with separate random credentials. Active credentials are stored as SHA-256 hashes. See the [iPhone setup instructions](../mobile/README.md) for private enrollment.
 
 Messages use a versioned, restricted rich-text schema. Uploads stream to bounded temporary files, check the declared media type against file signatures, hash their bytes, and atomically rename before committing references. JPEG, PNG, GIF, HEIC/HEIF, MP4 and modern QuickTime containers are supported. Defaults are 10 MiB per image and 100 MiB per video. Signature validation is not a full media decoder or malware scan; clients must handle an unsupported/corrupt media file without marking its message read. SVG/HTML and arbitrary executable formats are rejected. No server-side video transcoding is performed.
 
@@ -64,7 +64,7 @@ Every route except health requires `Authorization: Bearer <device token>`. Sende
 
 `Message` is `{id,pairID,senderID,recipientID,clientRequestID,body,attachment:Attachment|null,createdAt,readAt:string|null}`.
 
-Both devices receive the same pair-scoped ordered history; the client filters sender/recipient for the inbox. Commit each sync page locally before advancing its cursor. Reusing a message/upload request UUID with different content is a 409 conflict. The app must preserve outbox entries and retry retriable network/503 failures with the same UUID. A cursor beyond server history is 409; a client doing an explicit full resync starts at zero. Read receipts are sent only after successfully loading and showing the message.
+All enrolled devices receive the same ordered conversation history. Sender, recipient, attachments and read state belong to the two people in the conversation. Commit each sync page locally before advancing its cursor. Reusing a message/upload request UUID with different content is a 409 conflict. The app must preserve outbox entries and retry retriable network/503 failures with the same UUID. A cursor beyond server history is 409; a client doing an explicit full resync starts at zero. Read receipts are sent only after successfully loading and showing the message.
 
 ## Raspberry Pi deployment
 

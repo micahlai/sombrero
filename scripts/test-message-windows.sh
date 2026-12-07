@@ -13,6 +13,6 @@ else
 fi
 mkdir -p .build/message-windows-smoke
 cp Tests/Fixtures/message-video.mp4 .build/message-windows-smoke/cached-video.mp4
-swiftc -I "$module_path" Tests/MessageWindowsSmoke/main.swift Sources/DesktopPet/MessageWindows.swift Sources/DesktopPet/PolaroidView.swift Sources/DesktopPet/CameraFilter.swift Sources/DesktopPet/PhotoDrawingView.swift \
+swiftc -I "$module_path" Tests/MessageWindowsSmoke/main.swift Sources/DesktopPet/MessageWindows.swift Sources/DesktopPet/PolaroidView.swift Sources/DesktopPet/CameraFilter.swift Sources/DesktopPet/PhotoDrawingView.swift Sources/DesktopPet/PhotoStroke.swift \
     "${objects[@]}" -o "$bin_dir/message-windows-smoke"
 "$bin_dir/message-windows-smoke"

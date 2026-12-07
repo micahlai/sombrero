@@ -3,7 +3,7 @@ import json
 import unittest
 
 import test_store
-from sombrero_server.enrollment import create_code, redeem_code
+from sombrero_server.enrollment import create_code, create_phone_code, redeem_code
 from sombrero_server.store import ServiceError
 
 
@@ -50,6 +50,27 @@ class EnrollmentTests(unittest.TestCase):
                 return False
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             self.assertEqual(sum(pool.map(redeem, range(4))), 1)
+
+    def test_phone_setup_has_separate_keys_and_one_slot_per_account(self):
+        origin = self.export["baseURL"]
+        mac_code = create_code(self.store, self.export)
+        code = create_phone_code(self.store, "Angela", origin)
+        phone = redeem_code(self.store, "Bearer " + code)
+        self.assertEqual(phone["deviceID"], self.fixture.second)
+        self.assertNotEqual(phone["token"], self.export["token"])
+        self.assertEqual(redeem_code(self.store, "Bearer " + mac_code)["token"], self.export["token"])
+        with self.assertRaises(ServiceError):
+            redeem_code(self.store, "Bearer " + code)
+        with self.assertRaises(ValueError):
+            create_phone_code(self.store, "Angela", origin)
+
+        replacement = create_phone_code(self.store, "Angela", origin, replace=True)
+        self.assertEqual(self.store.authenticate("Bearer " + phone["token"]), self.fixture.second)
+        replaced = redeem_code(self.store, "Bearer " + replacement)
+        self.assertEqual(self.store.authenticate("Bearer " + replaced["token"]), self.fixture.second)
+        self.assertEqual(self.store.authenticate("Bearer " + self.export["token"]), self.fixture.second)
+        with self.assertRaises(ServiceError):
+            self.store.authenticate("Bearer " + phone["token"])
 
     def test_wrong_pair_token_and_insecure_server_rejected(self):
         for export in [{**self.export, "token": "wrong"}, {**self.export, "pairID": self.fixture.first},
