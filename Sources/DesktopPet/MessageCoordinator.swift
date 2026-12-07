@@ -114,7 +114,7 @@ final class MessageCoordinator {
         }
         composer.onCamera = { [weak self] in self?.startCamera() }
         composer.onCapture = { [weak self] in self?.camera.capture() }
-        composer.onCameraFilterChanged = { [weak self] filter in self?.camera.filter = filter }
+        composer.onCameraFiltersChanged = { [weak self] filters in self?.camera.filters = filters }
         composer.onCameraDeviceSelected = { [weak self] id in self?.startCamera(deviceID:id) }
         composer.onStopCamera = { [weak self] in self?.stopCamera() }
         camera.onPhoto = { [weak self] url in

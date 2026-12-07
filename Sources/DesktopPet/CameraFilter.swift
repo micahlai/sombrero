@@ -1,22 +1,19 @@
 import CoreImage
 import Vision
 
-enum CameraFilter: String, CaseIterable {
-    case original = "Original"
-    case bulge = "Bulge"
-    case dent = "Dent"
-    case twirl = "Twirl"
-    case squeeze = "Squeeze"
-    case mirror = "Mirror"
-    case lightTunnel = "Light Tunnel"
-    case fishEye = "Fish Eye"
-    case stretch = "Stretch"
-    case spaceAlien = "Space Alien"
-    case noseTwirl = "Nose Twirl"
-    case chipmunk = "Chipmunk"
-    case blockhead = "Blockhead"
-    case bugOut = "Bug Out"
-    case frog = "Frog"
+struct CameraFilters: Equatable {
+    var color: CameraColorFilter = .none
+    var distortion: CameraDistortionFilter = .none
+
+    var isEmpty: Bool { color == .none && distortion == .none }
+
+    func apply(to image: CIImage, face: CGRect? = nil) -> CIImage {
+        color.apply(to: distortion.apply(to: image, face: face))
+    }
+}
+
+enum CameraColorFilter: String, CaseIterable {
+    case none = "None"
     case sepia = "Sepia"
     case blackAndWhite = "Black & White"
     case vivid = "Vivid"
@@ -38,13 +35,6 @@ enum CameraFilter: String, CaseIterable {
     case aurora = "Aurora"
     case magma = "Magma"
     case xRay = "X-Ray"
-
-    var tracksFace: Bool {
-        switch self {
-        case .spaceAlien, .noseTwirl, .chipmunk, .blockhead, .bugOut, .frog: return true
-        default: return false
-        }
-    }
 
     // Each palette maps shadows through midtones to highlights.
     private static let emberRamp = colorRamp([0x170507, 0x671013, 0xCA3210, 0xFF9E24, 0xFFF4BD])
@@ -68,6 +58,79 @@ enum CameraFilter: String, CaseIterable {
             .applyingFilter("CIColorMap", parameters: [kCIInputGradientImageKey: ramp])
     }
 
+    func apply(to image: CIImage) -> CIImage {
+        func tone(_ color: CIColor, intensity: Double = 1) -> CIImage {
+            image.applyingFilter("CIColorMonochrome", parameters: [kCIInputColorKey: color, kCIInputIntensityKey: intensity])
+        }
+
+        let output: CIImage
+        switch self {
+        case .none: return image
+        case .sepia:
+            output = image.applyingFilter("CISepiaTone", parameters: [kCIInputIntensityKey: 0.9])
+        case .blackAndWhite:
+            output = image.applyingFilter("CIPhotoEffectMono")
+        case .vivid:
+            output = image.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.65, kCIInputContrastKey: 1.12])
+        case .noir: output = image.applyingFilter("CIPhotoEffectNoir")
+        case .faded: output = image.applyingFilter("CIPhotoEffectFade")
+        case .instant: output = image.applyingFilter("CIPhotoEffectInstant")
+        case .chrome: output = image.applyingFilter("CIPhotoEffectChrome")
+        case .process: output = image.applyingFilter("CIPhotoEffectProcess")
+        case .transfer: output = image.applyingFilter("CIPhotoEffectTransfer")
+        case .warm:
+            output = image.applyingFilter("CITemperatureAndTint", parameters: ["inputTargetNeutral": CIVector(x: 4400, y: 0)])
+        case .cool:
+            output = image.applyingFilter("CITemperatureAndTint", parameters: ["inputTargetNeutral": CIVector(x: 9200, y: 0)])
+        case .rose: output = tone(CIColor(red: 0.94, green: 0.47, blue: 0.55), intensity: 0.7)
+        case .emerald: output = tone(CIColor(red: 0.28, green: 0.77, blue: 0.57), intensity: 0.7)
+        case .violet: output = tone(CIColor(red: 0.59, green: 0.43, blue: 0.92), intensity: 0.75)
+        case .thermal: output = image.applyingFilter("CIThermal")
+        case .ember: output = applyColorRamp(Self.emberRamp, to: image)
+        case .glacier: output = applyColorRamp(Self.glacierRamp, to: image)
+        case .ultraviolet: output = applyColorRamp(Self.ultravioletRamp, to: image)
+        case .aurora: output = applyColorRamp(Self.auroraRamp, to: image)
+        case .magma: output = applyColorRamp(Self.magmaRamp, to: image)
+        case .xRay: output = image.applyingFilter("CIXRay")
+        }
+        return output.cropped(to: image.extent)
+    }
+}
+
+enum CameraDistortionFilter: String, CaseIterable {
+    case none = "None"
+    case bulge = "Bulge"
+    case dent = "Dent"
+    case twirl = "Twirl"
+    case squeeze = "Squeeze"
+    case mirror = "Mirror"
+    case lightTunnel = "Light Tunnel"
+    case fishEye = "Fish Eye"
+    case stretch = "Stretch"
+    case spaceAlien = "Space Alien"
+    case noseTwirl = "Nose Twirl"
+    case chipmunk = "Chipmunk"
+    case blockhead = "Blockhead"
+    case bugOut = "Bug Out"
+    case frog = "Frog"
+    case bigNose = "Big Nose"
+    case tinyNose = "Tiny Nose"
+    case bigMouth = "Big Mouth"
+    case tinyMouth = "Tiny Mouth"
+    case bigChin = "Big Chin"
+    case unevenEyes = "Uneven Eyes"
+    case longFace = "Long Face"
+    case squashedFace = "Squashed Face"
+
+    var tracksFace: Bool {
+        switch self {
+        case .spaceAlien, .noseTwirl, .chipmunk, .blockhead, .bugOut, .frog,
+             .bigNose, .tinyNose, .bigMouth, .tinyMouth, .bigChin, .unevenEyes,
+             .longFace, .squashedFace: return true
+        default: return false
+        }
+    }
+
     // Map a rounded face toward a square while fading the warp into the surrounding image.
     private static let blockheadWarp = CIWarpKernel(source: """
         kernel vec2 squareFace(vec2 center, vec2 radius) {
@@ -78,6 +141,15 @@ enum CameraFilter: String, CaseIterable {
             float blend = 1.0 - smoothstep(0.65, 1.65, distance);
             float scale = mix(1.0, squareDistance / max(distance, 0.0001), blend);
             return center + p * scale * radius;
+        }
+        """)
+
+    // An elliptical falloff keeps the stretch local to the face.
+    private static let faceStretchWarp = CIWarpKernel(source: """
+        kernel vec2 stretchFace(vec2 center, vec2 radius, vec2 sourceScale) {
+            vec2 offset = destCoord() - center;
+            float amount = 1.0 - smoothstep(0.15, 1.15, length(offset / radius));
+            return center + offset * mix(vec2(1.0), sourceScale, amount);
         }
         """)
 
@@ -98,7 +170,9 @@ enum CameraFilter: String, CaseIterable {
             CIVector(x: extent.minX + (face.minX + x * face.width) * extent.width,
                      y: extent.minY + (face.minY + y * face.height) * extent.height)
         }
-        let faceScale = min(face.width * extent.width, face.height * extent.height)
+        let faceWidth = face.width * extent.width
+        let faceHeight = face.height * extent.height
+        let faceScale = min(faceWidth, faceHeight)
         func distortion(_ name: String, at point: CIVector, radius: CGFloat, amount: Double,
                         key: String = kCIInputScaleKey, source: CIImage? = nil) -> CIImage {
             (source ?? image).applyingFilter(name, parameters: [
@@ -111,13 +185,9 @@ enum CameraFilter: String, CaseIterable {
         func linear(_ point: CIVector, _ radius: CGFloat, _ amount: Double, source: CIImage? = nil) -> CIImage {
             distortion("CIBumpDistortionLinear", at: point, radius: radius, amount: amount, source: source)
         }
-        func tone(_ color: CIColor, intensity: Double = 1) -> CIImage {
-            image.applyingFilter("CIColorMonochrome", parameters: [kCIInputColorKey: color, kCIInputIntensityKey: intensity])
-        }
-
         let output: CIImage
         switch self {
-        case .original: return image
+        case .none: return image
         case .bulge:
             output = distortion("CIBumpDistortion", at: center, radius: radius, amount: 0.8)
         case .dent:
@@ -147,7 +217,7 @@ enum CameraFilter: String, CaseIterable {
             let left = bump(0.23, 0.37, 0.35, 0.78)
             output = bump(0.77, 0.37, 0.35, 0.78, source: left)
         case .blockhead:
-            let faceRadius = CIVector(x: face.width * extent.width * 0.5, y: face.height * extent.height * 0.5)
+            let faceRadius = CIVector(x: faceWidth * 0.5, y: faceHeight * 0.5)
             output = Self.blockheadWarp?.apply(extent: extent, roiCallback: { _, rect in
                 rect.insetBy(dx: -faceRadius.x, dy: -faceRadius.y)
             }, image: image, arguments: [feature(0.5, 0.5), faceRadius]) ?? image
@@ -158,32 +228,25 @@ enum CameraFilter: String, CaseIterable {
             let eyes = bump(0.28, 0.74, 0.25, 0.62)
             let bothEyes = bump(0.72, 0.74, 0.25, 0.62, source: eyes)
             output = linear(feature(0.5, 0.28), faceScale * 0.43, 0.75, source: bothEyes)
-        case .sepia:
-            output = image.applyingFilter("CISepiaTone", parameters: [kCIInputIntensityKey: 0.9])
-        case .blackAndWhite:
-            output = image.applyingFilter("CIPhotoEffectMono")
-        case .vivid:
-            output = image.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.65, kCIInputContrastKey: 1.12])
-        case .noir: output = image.applyingFilter("CIPhotoEffectNoir")
-        case .faded: output = image.applyingFilter("CIPhotoEffectFade")
-        case .instant: output = image.applyingFilter("CIPhotoEffectInstant")
-        case .chrome: output = image.applyingFilter("CIPhotoEffectChrome")
-        case .process: output = image.applyingFilter("CIPhotoEffectProcess")
-        case .transfer: output = image.applyingFilter("CIPhotoEffectTransfer")
-        case .warm:
-            output = image.applyingFilter("CITemperatureAndTint", parameters: ["inputTargetNeutral": CIVector(x: 4400, y: 0)])
-        case .cool:
-            output = image.applyingFilter("CITemperatureAndTint", parameters: ["inputTargetNeutral": CIVector(x: 9200, y: 0)])
-        case .rose: output = tone(CIColor(red: 0.94, green: 0.47, blue: 0.55), intensity: 0.7)
-        case .emerald: output = tone(CIColor(red: 0.28, green: 0.77, blue: 0.57), intensity: 0.7)
-        case .violet: output = tone(CIColor(red: 0.59, green: 0.43, blue: 0.92), intensity: 0.75)
-        case .thermal: output = image.applyingFilter("CIThermal")
-        case .ember: output = applyColorRamp(Self.emberRamp, to: image)
-        case .glacier: output = applyColorRamp(Self.glacierRamp, to: image)
-        case .ultraviolet: output = applyColorRamp(Self.ultravioletRamp, to: image)
-        case .aurora: output = applyColorRamp(Self.auroraRamp, to: image)
-        case .magma: output = applyColorRamp(Self.magmaRamp, to: image)
-        case .xRay: output = image.applyingFilter("CIXRay")
+        case .bigNose:
+            output = bump(0.50, 0.49, 0.31, 0.92)
+        case .tinyNose:
+            output = bump(0.50, 0.49, 0.28, -0.90)
+        case .bigMouth:
+            output = bump(0.50, 0.29, 0.39, 0.88)
+        case .tinyMouth:
+            output = bump(0.50, 0.29, 0.34, -0.85)
+        case .bigChin:
+            output = bump(0.50, 0.12, 0.43, 0.90)
+        case .unevenEyes:
+            let left = bump(0.28, 0.68, 0.30, 0.92)
+            output = bump(0.72, 0.68, 0.26, -0.82, source: left)
+        case .longFace, .squashedFace:
+            let faceRadius = CIVector(x: faceWidth * 0.77, y: faceHeight * 0.79)
+            let sourceScale = self == .longFace ? CIVector(x: 1.23, y: 0.56) : CIVector(x: 0.65, y: 1.48)
+            output = Self.faceStretchWarp?.apply(extent: extent, roiCallback: { _, rect in
+                rect.insetBy(dx: -faceRadius.x, dy: -faceRadius.y)
+            }, image: image.clampedToExtent(), arguments: [feature(0.5, 0.5), faceRadius, sourceScale]) ?? image
         }
         return output.cropped(to: extent)
     }

@@ -200,12 +200,70 @@ final class PolaroidCameraPicker: NSPopUpButton {
         let ink=PolaroidStyle.ink.withAlphaComponent(isEnabled ? 1 : 0.6)
         let paragraph=NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
         let attributes: [NSAttributedString.Key:Any] = [.font:AppTypography.font(size:12),.foregroundColor:ink,.paragraphStyle:paragraph]
-        let text=(selectedItem?.title ?? "Camera") as NSString
+        let text = (selectedItem?.title ?? "Camera") as NSString
         let height=text.size(withAttributes:attributes).height
         text.draw(in:NSRect(x:4,y:(bounds.height-height)/2,width:bounds.width-20,height:height),withAttributes:attributes)
         ink.setStroke(); let p=NSBezierPath(); p.lineWidth=1.3; p.lineCapStyle = .round
         p.move(to:NSPoint(x:bounds.width-13,y:bounds.midY-2)); p.line(to:NSPoint(x:bounds.width-10,y:bounds.midY+1))
         p.line(to:NSPoint(x:bounds.width-7,y:bounds.midY-2)); p.stroke()
+    }
+}
+
+final class PolaroidFilterSelector: NSView {
+    private let options: [String]
+    private let selectionLabel = PolaroidStyle.label(size: 10.5)
+    private let previous: PolaroidButton
+    private let next: PolaroidButton
+    private(set) var selectedIndex = 0
+    var onChange: (() -> Void)?
+    var isEnabled = true {
+        didSet {
+            previous.isEnabled = isEnabled
+            next.isEnabled = isEnabled
+            selectionLabel.textColor = isEnabled ? PolaroidStyle.ink : PolaroidStyle.mutedInk
+        }
+    }
+
+    init(_ category: String, options: [String]) {
+        self.options = options
+        previous = PolaroidButton("Previous \(category.lowercased()) filter", drawing: .previous,
+                                 target: nil, action: nil)
+        next = PolaroidButton("Next \(category.lowercased()) filter", drawing: .next,
+                             target: nil, action: nil)
+        super.init(frame: .zero)
+        selectionLabel.alignment = .center
+        selectionLabel.textColor = PolaroidStyle.ink
+        updateLabel()
+        previous.target = self; previous.action = #selector(selectPrevious)
+        next.target = self; next.action = #selector(selectNext)
+        [selectionLabel, previous, next].forEach { addSubview($0) }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        let arrowWidth: CGFloat = 22
+        previous.frame = NSRect(x: 0, y: 0, width: arrowWidth, height: bounds.height)
+        next.frame = NSRect(x: bounds.width - arrowWidth, y: 0, width: arrowWidth, height: bounds.height)
+        let labelHeight = selectionLabel.intrinsicContentSize.height
+        selectionLabel.frame = NSRect(x: arrowWidth, y: (bounds.height - labelHeight) / 2,
+                                      width: bounds.width - 2 * arrowWidth, height: labelHeight)
+    }
+
+    @objc private func selectPrevious() { step(by: -1) }
+    @objc private func selectNext() { step(by: 1) }
+
+    private func step(by offset: Int) {
+        guard isEnabled else { return }
+        selectedIndex = (selectedIndex + offset + options.count) % options.count
+        updateLabel()
+        NSAccessibility.post(element: selectionLabel, notification: .valueChanged)
+        onChange?()
+    }
+
+    private func updateLabel() {
+        selectionLabel.stringValue = options[selectedIndex]
     }
 }
 

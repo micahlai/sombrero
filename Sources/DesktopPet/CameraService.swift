@@ -23,8 +23,8 @@ final class CameraService {
             })
     }
 
-    var filter: CameraFilter = .original {
-        didSet { worker.setFilter(filter) }
+    var filters = CameraFilters() {
+        didSet { worker.setFilters(filters) }
     }
 
     var onPhoto: ((URL) -> Void)?
@@ -86,9 +86,9 @@ final class CameraService {
                     guard let self, self.generation == token else { return }
                     self.stop(); self.onError?(message)
                 }
-            }, onFrame: { [weak self] image, filter in
+            }, onFrame: { [weak self] image, filters in
                 DispatchQueue.main.async {
-                    guard let self, self.generation == token, self.filter == filter else { return }
+                    guard let self, self.generation == token, self.filters == filters else { return }
                     self.preview?.show(image)
                 }
             }) { continuation.resume(returning: $0) }
@@ -109,7 +109,7 @@ final class CameraService {
         guard isRunning, !isCapturing else { return }
         isCapturing = true; onStateChanged?()
         let token = generation
-        worker.capture(token: token, filter: filter, directory: directory) { [weak self] result in
+        worker.capture(token: token, filters: filters, directory: directory) { [weak self] result in
             Task { @MainActor in
                 guard let self, self.generation == token else { return }
                 // Freeze to the retained photo, not a live stream, after a shot.
@@ -181,9 +181,9 @@ private final class CameraCaptureWorker: NSObject, AVCaptureVideoDataOutputSampl
     private let queue = DispatchQueue(label: "com.desktop-pet.camera", qos: .userInitiated, autoreleaseFrequency: .workItem)
     private lazy var context = CIContext(options: [.cacheIntermediates: false])
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-    private var filter: CameraFilter = .original
+    private var filters = CameraFilters()
     private var videoOutput: AVCaptureVideoDataOutput?
-    private var onFrame: ((CGImage, CameraFilter) -> Void)?
+    private var onFrame: ((CGImage, CameraFilters) -> Void)?
     private var lastFrameTime: CFTimeInterval = 0
     private var lastFaceTime: CFTimeInterval = 0
     private var face: CGRect?
@@ -194,7 +194,7 @@ private final class CameraCaptureWorker: NSObject, AVCaptureVideoDataOutputSampl
     private var delegates: [Int64: StillPhotoDelegate] = [:]
 
     func start(device: AVCaptureDevice, token: UUID, onFailure: @escaping (String) -> Void,
-               onFrame: @escaping (CGImage, CameraFilter) -> Void,
+               onFrame: @escaping (CGImage, CameraFilters) -> Void,
                completion: @escaping (Result<Void, Error>) -> Void) {
         queue.async { [self] in
             stopCurrent()
@@ -240,11 +240,13 @@ private final class CameraCaptureWorker: NSObject, AVCaptureVideoDataOutputSampl
         }
     }
 
-    func setFilter(_ filter: CameraFilter) {
+    func setFilters(_ filters: CameraFilters) {
         queue.async { [self] in
-            self.filter = filter
-            face = nil
-            lastFaceTime = 0
+            if self.filters.distortion.tracksFace != filters.distortion.tracksFace {
+                face = nil
+                lastFaceTime = 0
+            }
+            self.filters = filters
         }
     }
 
@@ -256,17 +258,17 @@ private final class CameraCaptureWorker: NSObject, AVCaptureVideoDataOutputSampl
         let input = CIImage(cvPixelBuffer: buffer)
         let scale = min(1, 720 / max(input.extent.width, input.extent.height))
         let image = input.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        if filter.tracksFace, now - lastFaceTime >= 0.18 {
-            face = CameraFilter.detectFace(in: image)
+        if filters.distortion.tracksFace, now - lastFaceTime >= 0.18 {
+            face = CameraDistortionFilter.detectFace(in: image)
             lastFaceTime = now
         }
-        let output = filter.apply(to: image, face: face)
+        let output = filters.apply(to: image, face: face)
         if let frame = context.createCGImage(output, from: image.extent.integral) {
-            onFrame(frame, filter)
+            onFrame(frame, filters)
         }
     }
 
-    func capture(token: UUID, filter: CameraFilter, directory: URL, completion: @escaping (Result<URL, Error>) -> Void) {
+    func capture(token: UUID, filters: CameraFilters, directory: URL, completion: @escaping (Result<URL, Error>) -> Void) {
         queue.async { [self] in
             guard generation == token, let session, session.isRunning, let output else {
                 completion(.failure(CameraCaptureError.notReady)); return
@@ -285,7 +287,7 @@ private final class CameraCaptureWorker: NSObject, AVCaptureVideoDataOutputSampl
                     guard self.generation == token else { return }
                     self.stopCurrent()
                     do {
-                        let bytes = try self.filteredJPEG(result.get(), with: filter)
+                        let bytes = try self.filteredJPEG(result.get(), with: filters)
                         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                                 attributes: [.posixPermissions: 0o700])
                         let file = directory.appendingPathComponent("\(UUID().uuidString).jpg")
@@ -300,13 +302,13 @@ private final class CameraCaptureWorker: NSObject, AVCaptureVideoDataOutputSampl
         }
     }
 
-    private func filteredJPEG(_ data: Data, with filter: CameraFilter) throws -> Data {
-        guard filter != .original else { return data }
+    private func filteredJPEG(_ data: Data, with filters: CameraFilters) throws -> Data {
+        guard !filters.isEmpty else { return data }
         guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
             throw CameraCaptureError.filterFailed
         }
-        let face = filter.tracksFace ? CameraFilter.detectFace(in: image) : nil
-        let output = filter.apply(to: image, face: face)
+        let face = filters.distortion.tracksFace ? CameraDistortionFilter.detectFace(in: image) : nil
+        let output = filters.apply(to: image, face: face)
         let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
         guard let jpeg = context.jpegRepresentation(of: output, colorSpace: colorSpace, options: [quality: 0.92]) else {
             throw CameraCaptureError.filterFailed

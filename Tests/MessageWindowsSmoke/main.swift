@@ -35,26 +35,71 @@ for width:CGFloat in [420,500,650] {
 composer.window.setContentSize(PolaroidStyle.size); paper.layoutSubtreeIfNeeded()
 composer.setCameraDevices([("built-in","FaceTime camera"),("continuity","iPhone camera")],selectedID:"built-in")
 composer.setCameraPreviewActive(true,ready:true)
-let cameraButtons = descendants(paper).compactMap { $0 as? NSButton }
-let previousFilter = cameraButtons.first { $0.title == "Previous filter" }!
-let nextFilter = cameraButtons.first { $0.title == "Next filter" }!
-let filterLabels = descendants(paper).compactMap { $0 as? NSTextField }
-var selectedFilters: [CameraFilter] = []
-composer.onCameraFilterChanged = { selectedFilters.append($0) }
-previousFilter.performClick(nil)
-precondition(selectedFilters == [.xRay] && filterLabels.contains { $0.stringValue == "X-Ray" })
-nextFilter.performClick(nil)
-for _ in 1..<CameraFilter.allCases.count { nextFilter.performClick(nil) }
-precondition(Array(selectedFilters.dropFirst()) == CameraFilter.allCases)
-let thermalGroup: [CameraFilter] = [.thermal, .ember, .glacier, .ultraviolet, .aurora, .magma, .xRay]
-precondition(Array(selectedFilters.suffix(thermalGroup.count)) == thermalGroup)
-nextFilter.performClick(nil) // Original
-nextFilter.performClick(nil) // Bulge
+let pickers = descendants(paper).compactMap { $0 as? NSPopUpButton }
+precondition(pickers.count == 1)
+let devicePicker = pickers[0]
+precondition(devicePicker.accessibilityLabel() == "Choose camera" && devicePicker.titleOfSelectedItem == "FaceTime camera")
+let filterSelectors = descendants(paper).compactMap { $0 as? PolaroidFilterSelector }
+precondition(filterSelectors.count == 2)
+let colorSelector = filterSelectors[0], distortionSelector = filterSelectors[1]
+let thermalGroup: [CameraColorFilter] = [.thermal, .ember, .glacier, .ultraviolet, .aurora, .magma, .xRay]
+for width: CGFloat in [420, 500, 650] {
+    composer.window.setContentSize(NSSize(width: width, height: width * 1384 / 1140))
+    paper.layoutSubtreeIfNeeded()
+    let camera = paper.convert(devicePicker.bounds, from: devicePicker)
+    precondition(paper.controlsRect.contains(camera) && camera.width > paper.controlsRect.width / 2)
+    precondition(colorSelector.frame.width == distortionSelector.frame.width)
+    precondition(colorSelector.frame.maxX == distortionSelector.frame.minX)
+    precondition(colorSelector.frame.union(distortionSelector.frame) ==
+        NSRect(x: paper.mediaRect.minX, y: paper.mediaRect.maxY, width: paper.mediaRect.width,
+               height: paper.writingRect.minY - paper.mediaRect.maxY))
+}
+composer.window.setContentSize(PolaroidStyle.size); paper.layoutSubtreeIfNeeded()
+func filterLabel(_ selector: PolaroidFilterSelector) -> NSTextField {
+    selector.subviews.compactMap { $0 as? NSTextField }.first!
+}
+let colorLabel = filterLabel(colorSelector), distortionLabel = filterLabel(distortionSelector)
+let filterButtons = filterSelectors.flatMap { $0.subviews.compactMap { $0 as? NSButton } }
+let previousColor = filterButtons.first { $0.title == "Previous color filter" }!
+let nextColor = filterButtons.first { $0.title == "Next color filter" }!
+let previousDistortion = filterButtons.first { $0.title == "Previous distortion filter" }!
+let nextDistortion = filterButtons.first { $0.title == "Next distortion filter" }!
+precondition(colorLabel.stringValue == "None" && distortionLabel.stringValue == "None")
+var selectedFilters: [CameraFilters] = []
+composer.onCameraFiltersChanged = { selectedFilters.append($0) }
+previousColor.performClick(nil)
+previousDistortion.performClick(nil)
+precondition(colorLabel.stringValue == "X-Ray" && distortionLabel.stringValue == "Squashed Face")
+precondition(distortionLabel.frame.width >= distortionLabel.intrinsicContentSize.width, "\(distortionLabel.frame.width) available, \(distortionLabel.intrinsicContentSize.width) required")
 try snapshot(paper,name:"polaroid-camera")
+nextColor.performClick(nil)
+nextDistortion.performClick(nil)
+for _ in CameraColorFilter.allCases {
+    nextColor.performClick(nil)
+    precondition(colorLabel.frame.width >= colorLabel.intrinsicContentSize.width + 6)
+}
+for _ in CameraDistortionFilter.allCases {
+    nextDistortion.performClick(nil)
+    precondition(distortionLabel.frame.width >= distortionLabel.intrinsicContentSize.width + 6)
+}
+precondition(Array(selectedFilters.prefix(4)) == [
+    CameraFilters(color: .xRay),
+    CameraFilters(color: .xRay, distortion: .squashedFace),
+    CameraFilters(distortion: .squashedFace),
+    CameraFilters()
+])
+let colorSteps = selectedFilters.dropFirst(4).prefix(CameraColorFilter.allCases.count)
+let distortionSteps = selectedFilters.suffix(CameraDistortionFilter.allCases.count)
+precondition(colorSteps.map(\.color) == Array(CameraColorFilter.allCases.dropFirst()) + [.none])
+precondition(colorSteps.allSatisfy { $0.distortion == .none })
+precondition(distortionSteps.map(\.distortion) == Array(CameraDistortionFilter.allCases.dropFirst()) + [.none])
+precondition(distortionSteps.allSatisfy { $0.color == .none })
+precondition(Array(colorSteps.dropLast().suffix(thermalGroup.count).map(\.color)) == thermalGroup)
 composer.setCameraPreviewActive(true, ready: false)
-precondition(!previousFilter.isEnabled && !nextFilter.isEnabled)
+precondition(filterButtons.allSatisfy { !$0.isEnabled })
 composer.setCameraPreviewActive(false)
-precondition(previousFilter.isHidden && nextFilter.isHidden)
+precondition(filterSelectors.allSatisfy { $0.isHidden })
+print("PASS camera controls: wide device picker and independent arrow selectors in the strip below the preview")
 let buttons=descendants(composer.window.contentView!).compactMap { $0 as? NSButton }
 let send=buttons.first { $0.title=="Send" }!, capture=buttons.first { $0.title=="Capture" }!
 precondition(sends==0 && composer.hasDraft && send.isEnabled)
@@ -255,17 +300,34 @@ let checker = CIFilter(name: "CICheckerboardGenerator", parameters: [
 let context = CIContext(options: [.cacheIntermediates: false])
 let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 let originalJPEG = context.jpegRepresentation(of: checker, colorSpace: colorSpace)!
-let filters = CameraFilter.allCases.filter { $0 != .original }
-precondition(Set(filters.map(\.rawValue)).count == filters.count)
+let colorFilters = CameraColorFilter.allCases.filter { $0 != .none }
+let distortionFilters = CameraDistortionFilter.allCases.filter { $0 != .none }
+precondition(CameraFilters().isEmpty && CameraFilters().apply(to: checker) === checker)
 var thermalRenders = Set<Data>()
-for filter in filters {
-    let filtered = filter.apply(to: checker)
-    precondition(filtered.extent == extent, "\(filter.rawValue) changed the photo's dimensions")
+for color in colorFilters {
+    let filtered = CameraFilters(color: color).apply(to: checker)
+    precondition(filtered.extent == extent, "\(color.rawValue) changed the photo's dimensions")
     guard let jpeg = context.jpegRepresentation(of: filtered, colorSpace: colorSpace), jpeg != originalJPEG else {
-        preconditionFailure("\(filter.rawValue) must render as a distinct, encodable image")
+        preconditionFailure("\(color.rawValue) must render as a distinct, encodable image")
     }
-    if thermalGroup.dropLast().contains(filter) {
-        precondition(thermalRenders.insert(jpeg).inserted, "\(filter.rawValue) must have a distinct palette")
+    if thermalGroup.contains(color) {
+        precondition(thermalRenders.insert(jpeg).inserted, "\(color.rawValue) must have a distinct palette")
     }
 }
-print("PASS camera filters: \(filters.count) named effects render to JPEG and the thermal palettes appear together in order")
+let face = CGRect(x: 0.43, y: 0.27, width: 0.39, height: 0.51)
+var distortionRenders = Set<Data>()
+for distortion in distortionFilters {
+    let filtered = CameraFilters(distortion: distortion).apply(to: checker, face: face)
+    precondition(filtered.extent == extent, "\(distortion.rawValue) changed the photo's dimensions")
+    guard let jpeg = context.jpegRepresentation(of: filtered, colorSpace: colorSpace), jpeg != originalJPEG else {
+        preconditionFailure("\(distortion.rawValue) must render as a distinct, encodable image")
+    }
+    precondition(distortionRenders.insert(jpeg).inserted, "\(distortion.rawValue) must have a distinct warp")
+}
+let combined = CameraFilters(color: .ember, distortion: .longFace)
+let both = context.jpegRepresentation(of: combined.apply(to: checker, face: face), colorSpace: colorSpace)!
+let colorOnly = context.jpegRepresentation(of: CameraFilters(color: combined.color).apply(to: checker), colorSpace: colorSpace)!
+let warpOnly = context.jpegRepresentation(of: CameraFilters(distortion: combined.distortion).apply(to: checker, face: face), colorSpace: colorSpace)!
+let fallback = context.jpegRepresentation(of: combined.apply(to: checker), colorSpace: colorSpace)!
+precondition(both != originalJPEG && both != colorOnly && both != warpOnly && both != fallback)
+print("PASS camera filters: \(colorFilters.count) color effects and \(distortionFilters.count) distortions render to JPEG, independently or together")

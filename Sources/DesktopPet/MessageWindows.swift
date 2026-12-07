@@ -47,7 +47,7 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
     var onSend: ((NSAttributedString, URL?) -> Void)?
     var onCamera: (() -> Void)?
     var onCapture: (() -> Void)?
-    var onCameraFilterChanged: ((CameraFilter) -> Void)?
+    var onCameraFiltersChanged: ((CameraFilters) -> Void)?
     var onCameraDeviceSelected: ((String) -> Void)?
     var onStopCamera: (() -> Void)?
     var onClose: (() -> Void)?
@@ -63,10 +63,8 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
     private let cameraButton = PolaroidButton("Camera", target: nil, action: nil)
     private let captureButton = PolaroidButton("Capture", drawing: .shutter, target: nil, action: nil)
     private let devicePicker = PolaroidCameraPicker()
-    private let previousFilter = PolaroidButton("Previous filter", drawing: .previous, target: nil, action: nil)
-    private let nextFilter = PolaroidButton("Next filter", drawing: .next, target: nil, action: nil)
-    private let filterName = PolaroidStyle.label(CameraFilter.original.rawValue)
-    private var filterIndex = 0
+    private let colorSelector = PolaroidFilterSelector("Color", options: CameraColorFilter.allCases.map(\.rawValue))
+    private let distortionSelector = PolaroidFilterSelector("Distortion", options: CameraDistortionFilter.allCases.map(\.rawValue))
     private let drawing = PhotoDrawingView()
     private let drawButton = PolaroidButton("Draw", target: nil, action: nil)
     private let eraserButton = PolaroidButton("Eraser", target: nil, action: nil)
@@ -117,16 +115,15 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
         attachButton.target = self; attachButton.action = #selector(pickAttachment)
         removeButton.target = self; removeButton.action = #selector(removeAttachment)
         devicePicker.target = self; devicePicker.action = #selector(changeCameraDevice)
-        devicePicker.isBordered = false; devicePicker.font = AppTypography.font(size: 12)
-        devicePicker.menu?.font = AppTypography.font(size: 13)
         devicePicker.setAccessibilityLabel("Choose camera")
         captureButton.target = self; captureButton.action = #selector(capturePhoto)
-        previousFilter.target = self; previousFilter.action = #selector(selectPreviousFilter)
-        nextFilter.target = self; nextFilter.action = #selector(selectNextFilter)
-        filterName.alignment = .center
-        filterName.textColor = PolaroidStyle.ink
-        [devicePicker, previousFilter, filterName, nextFilter].forEach { cameraControls.addSubview($0) }
-        cameraControls.addSubview(captureButton)
+        devicePicker.isBordered = false; devicePicker.font = AppTypography.font(size: 12)
+        devicePicker.menu?.font = AppTypography.font(size: 13)
+        [devicePicker, captureButton].forEach { cameraControls.addSubview($0) }
+        for selector in [colorSelector, distortionSelector] {
+            selector.onChange = { [weak self] in self?.changeCameraFilters() }
+            paper.addSubview(selector)
+        }
         for (title, label, selector) in [("B", "Bold", #selector(toggleBold)), ("I", "Italic", #selector(toggleItalic)), ("U", "Underline", #selector(toggleUnderline))] {
             let button = PolaroidButton(title, target: self, action: selector)
             button.setAccessibilityLabel(label); button.toolTip = label
@@ -164,13 +161,14 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
         let cameraX: CGFloat = attachmentURL == nil ? 128 : 152
         cameraControls.frame = NSRect(x: cameraX, y: 0, width: topControls.bounds.width-cameraX, height: height)
         let shutterX = cameraControls.bounds.width - 31
-        let filterX = shutterX - 150
-        devicePicker.frame = NSRect(x: 0, y: 0, width: filterX - 4, height: height)
-        previousFilter.frame = NSRect(x: filterX, y: -3, width: 25, height: height + 6)
-        filterName.frame = NSRect(x: filterX + 25, y: 0, width: 96, height: height - 3)
-        nextFilter.frame = NSRect(x: filterX + 121, y: -3, width: 25, height: height + 6)
+        devicePicker.frame = NSRect(x: 0, y: 0, width: shutterX - 4, height: height)
         captureButton.frame = NSRect(x: shutterX, y: -3, width: 31, height: height + 6)
         scroll.frame = paper.writingRect
+        let preview = paper.mediaRect
+        let filterHeight = scroll.frame.minY - preview.maxY
+        let filterWidth = preview.width / 2
+        colorSelector.frame = NSRect(x: preview.minX, y: preview.maxY, width: filterWidth, height: filterHeight)
+        distortionSelector.frame = NSRect(x: preview.midX, y: preview.maxY, width: filterWidth, height: filterHeight)
         editor.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(scroll.contentSize.height,editor.frame.height)))
         let footer = paper.footerRect
         date.frame = NSRect(x: footer.minX, y: footer.minY+5, width: footer.width*0.44, height: 18)
@@ -248,7 +246,6 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
     func setCameraPreviewActive(_ active: Bool, ready: Bool = false) {
         cameraActive = active; cameraReady = ready
         cameraPreviewHost.isHidden = !active
-        [previousFilter, filterName, nextFilter].forEach { $0.isHidden = !active }
         cameraButton.title = active ? "Stop" : (attachmentURL == nil ? "Camera" : "Retake")
         cameraButton.setAccessibilityLabel(active ? "Stop camera" : "Start camera")
         if active { media.pause() }
@@ -295,8 +292,10 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
             control.isEnabled = !busy
         }
         captureButton.isEnabled = cameraActive && cameraReady && !busy
-        previousFilter.isEnabled = captureButton.isEnabled
-        nextFilter.isEnabled = captureButton.isEnabled
+        for selector in [colorSelector, distortionSelector] {
+            selector.isHidden = !cameraActive
+            selector.isEnabled = captureButton.isEnabled
+        }
         attachButton.isEnabled = !busy
         devicePicker.isEnabled = cameraActive && cameraReady && !busy && devicePicker.numberOfItems > 1
         formatButtons.forEach { $0.isEnabled = !busy }
@@ -350,17 +349,10 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
     }
     @objc private func closeWindow() { window.close() }
     @objc private func capturePhoto() { guard captureButton.isEnabled else { return }; onCapture?() }
-    @objc private func selectPreviousFilter() { cycleFilter(by: -1) }
-    @objc private func selectNextFilter() { cycleFilter(by: 1) }
-
-    private func cycleFilter(by offset: Int) {
-        guard captureButton.isEnabled else { return }
-        let filters = CameraFilter.allCases
-        filterIndex = (filterIndex + offset + filters.count) % filters.count
-        let filter = filters[filterIndex]
-        filterName.stringValue = filter.rawValue
-        NSAccessibility.post(element: filterName, notification: .titleChanged)
-        onCameraFilterChanged?(filter)
+    private func changeCameraFilters() {
+        let color = CameraColorFilter.allCases[colorSelector.selectedIndex]
+        let distortion = CameraDistortionFilter.allCases[distortionSelector.selectedIndex]
+        onCameraFiltersChanged?(CameraFilters(color: color, distortion: distortion))
     }
 
     @objc private func stopCamera() { onStopCamera?(); setCameraPreviewActive(false) }
