@@ -71,6 +71,44 @@ precondition(!MessageRichText.body(from:composer.draftText).runs.first!.bold)
 bold.performClick(nil)
 precondition(MessageRichText.body(from:composer.draftText)==body,"Project lettering must retain bold, italic and underline")
 precondition((editor.attributedString().attribute(.font,at:0,effectiveRange:nil) as? NSFont)?.fontName == AppTypography.font(size:18).fontName)
+func checkClipboardShortcuts() {
+    let clipboard = NSPasteboard.general
+    let previousItems = (clipboard.pasteboardItems ?? []).map { item in
+        let saved = NSPasteboardItem()
+        for type in item.types {
+            if let data = item.data(forType: type) { saved.setData(data, forType: type) }
+        }
+        return saved
+    }
+    defer {
+        clipboard.clearContents()
+        if !previousItems.isEmpty { clipboard.writeObjects(previousItems) }
+    }
+    func shortcut(_ character: String, keyCode: UInt16) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                         windowNumber: composer.window.windowNumber, context: nil,
+                         characters: character, charactersIgnoringModifiers: character,
+                         isARepeat: false, keyCode: keyCode)!
+    }
+    precondition(composer.window.makeFirstResponder(editor))
+    editor.setSelectedRange(NSRange(location: 0, length: 5))
+    precondition(composer.window.performKeyEquivalent(with: shortcut("c", keyCode: 8)))
+    precondition(clipboard.string(forType: .string) == "Hello")
+    editor.setSelectedRange(NSRange(location: 0, length: editor.string.utf16.count))
+    precondition(composer.window.performKeyEquivalent(with: shortcut("v", keyCode: 9)))
+    precondition(editor.string == "Hello")
+    clipboard.clearContents()
+    clipboard.setString("Pasted 🌿", forType: .string)
+    editor.setSelectedRange(NSRange(location: 0, length: editor.string.utf16.count))
+    precondition(composer.window.performKeyEquivalent(with: shortcut("v", keyCode: 9)))
+    precondition(editor.string == "Pasted 🌿")
+    composer.setStatus("Saving…", isBusy: true)
+    _ = composer.window.performKeyEquivalent(with: shortcut("v", keyCode: 9))
+    precondition(editor.string == "Pasted 🌿")
+    composer.setStatus("Ready")
+}
+checkClipboardShortcuts()
+print("PASS composer clipboard: Command-C copies the selection and Command-V accepts rich and plain text")
 composer.window.close(); precondition(closes==1 && sends==1)
 let now=Date()
 let message=ChatMessage(id:"one",pairID:"pair",senderID:"peer",recipientID:"self",clientRequestID:"request",body:body,attachment:nil,createdAt:now,senderName:"Micah")
@@ -145,6 +183,52 @@ inbox.window.contentView!.layoutSubtreeIfNeeded()
 try snapshot(inbox.window.contentView!,name:"polaroid-kept")
 inbox.window.close()
 print("PASS viewer: failed media stays unread, displayed photo marks read, Keep retains an independent resizable Polaroid, and Close dismisses it")
+let drawingComposer = MessageComposerWindow()
+drawingComposer.setAttachment(imageURL)
+drawingComposer.show()
+drawingComposer.window.contentView!.layoutSubtreeIfNeeded()
+let drawingViews = descendants(drawingComposer.window.contentView!)
+let drawing = drawingViews.compactMap { $0 as? PhotoDrawingView }.first!
+let drawingButtons = drawingViews.compactMap { $0 as? NSButton }
+drawingButtons.first { $0.title == "Draw" }!.performClick(nil)
+precondition(drawing.isDrawingEnabled)
+let center = drawing.convert(NSPoint(x: drawing.bounds.midX, y: drawing.bounds.midY), to: nil)
+func drawingEvent(_ type: NSEvent.EventType, at point: NSPoint) -> NSEvent {
+    NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                       windowNumber: drawingComposer.window.windowNumber, context: nil,
+                       eventNumber: 0, clickCount: 1, pressure: 1)!
+}
+drawing.mouseDown(with: drawingEvent(.leftMouseDown, at: center))
+drawing.mouseDragged(with: drawingEvent(.leftMouseDragged, at: NSPoint(x: center.x + 10, y: center.y)))
+drawing.mouseUp(with: drawingEvent(.leftMouseUp, at: center))
+precondition(drawing.strokes.first?.points.count == 2)
+let fixture = NSImage(size: NSSize(width: 200, height: 200), flipped: false) { rect in
+    NSColor.white.setFill()
+    rect.fill()
+    return true
+}
+let fixtureURL = imageURL.deletingLastPathComponent().appendingPathComponent("drawing-source.png")
+try NSBitmapImageRep(data: fixture.tiffRepresentation!)!.representation(using: .png, properties: [:])!.write(to: fixtureURL)
+drawingComposer.setDraft(text: NSAttributedString(string: ""), attachmentURL: fixtureURL, strokes: [
+    PhotoStroke(points: [CGPoint(x: 0.25, y: 0.5), CGPoint(x: 0.75, y: 0.5)], width: 0.1, color: [1, 0, 0, 1]),
+    PhotoStroke(points: [CGPoint(x: 0.5, y: 0.5)], width: 0.1, color: nil)
+])
+var flattenedURL: URL?
+drawingComposer.onSend = { _, url in
+    precondition(url != fixtureURL)
+    flattenedURL = url
+    let result = NSBitmapImageRep(data: try! Data(contentsOf: url!))!
+    let ink = result.colorAt(x: result.pixelsWide * 3 / 10, y: result.pixelsHigh / 2)!.usingColorSpace(.sRGB)!
+    let erased = result.colorAt(x: result.pixelsWide / 2, y: result.pixelsHigh / 2)!.usingColorSpace(.sRGB)!
+    precondition(ink.redComponent > 0.9 && ink.greenComponent < 0.4 && ink.blueComponent < 0.4)
+    precondition(erased.redComponent > 0.9 && erased.greenComponent > 0.9 && erased.alphaComponent > 0.9)
+}
+drawingButtons.first { $0.title == "Send" }!.performClick(nil)
+precondition(flattenedURL != nil && !FileManager.default.fileExists(atPath: flattenedURL!.path))
+precondition(drawing.strokes.count == 2, "Keep the editable drawing until Send succeeds")
+drawingComposer.window.close()
+print("PASS photo drawings bake into the sent image, and the eraser reveals the original photo")
+
 let videoURL=URL(fileURLWithPath:"Tests/Fixtures/message-video.mp4")
 let videoAttachment=ChatAttachment(id:UUID().uuidString,mediaType:"video/mp4",byteCount:100,sha256:String(repeating:"0",count:64),createdAt:now)
 let videoMessage=ChatMessage(id:"video",pairID:"pair",senderID:"peer",recipientID:"self",clientRequestID:"video-request",body:body,attachment:videoAttachment,createdAt:now)

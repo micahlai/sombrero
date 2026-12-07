@@ -88,8 +88,11 @@ final class MessageCoordinator {
             guard let self else { return }
             do {
                 let body=MessageRichText.body(from:attributed)
-                try self.drafts?.save(body:body,attachment:attachment)
-                let staged=try self.drafts?.load()?.attachment ?? attachment
+                var staged = attachment
+                if !self.composer.hasPhotoDrawing {
+                    try self.drafts?.save(body:body,attachment:attachment)
+                    staged = try self.drafts?.load()?.attachment ?? attachment
+                }
                 self.composerSendID = try self.service.enqueue(body:body,attachment:staged)
                 self.drafts?.clear(); self.applyingDraft = true
                 self.composer.resetAfterSend(); self.applyingDraft = false
@@ -97,9 +100,9 @@ final class MessageCoordinator {
                 self.composer.setStatus("Sending…",isBusy:true)
             } catch { self.composer.setStatus(error.localizedDescription,isBusy:false) }
         }
-        composer.onDraftChanged = { [weak self] attributed, attachment in
+        composer.onDraftChanged = { [weak self] attributed, attachment, strokes in
             guard let self, !self.applyingDraft else { return }
-            do { try self.drafts?.save(body:MessageRichText.body(from:attributed),attachment:attachment) }
+            do { try self.drafts?.save(body:MessageRichText.body(from:attributed),attachment:attachment,strokes:strokes) }
             catch { self.composer.setStatus("Could not save the draft: \(error.localizedDescription)",isBusy:false) }
         }
         composer.onClose = { [weak self] in
@@ -141,7 +144,7 @@ final class MessageCoordinator {
         do {
             if let draft=try drafts?.load() {
                 applyingDraft=true
-                composer.setDraft(text:MessageRichText.attributed(from:draft.body),attachmentURL:draft.attachment)
+                composer.setDraft(text:MessageRichText.attributed(from:draft.body),attachmentURL:draft.attachment,strokes:draft.strokes)
                 applyingDraft=false
             }
         } catch { composer.setStatus("Could not restore the saved draft: \(error.localizedDescription)",isBusy:false) }

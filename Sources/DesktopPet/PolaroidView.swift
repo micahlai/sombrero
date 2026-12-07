@@ -41,8 +41,24 @@ final class PolaroidWindow: NSWindow {
     }
     override func cancelOperation(_ sender: Any?) { close() }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-           event.charactersIgnoringModifiers == "w" { close(); return true }
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "w":
+                close()
+                return true
+            case "c":
+                if let editor = firstResponder as? PolaroidTextView {
+                    editor.copy(nil)
+                    return true
+                }
+            case "v":
+                if let editor = firstResponder as? PolaroidTextView, editor.isEditable {
+                    editor.paste(nil)
+                    return true
+                }
+            default: break
+            }
+        }
         return super.performKeyEquivalent(with: event)
     }
 }

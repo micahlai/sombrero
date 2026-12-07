@@ -179,9 +179,11 @@ private struct MessageClientSmoke {
         let source=root.appendingPathComponent("draft.png"); try server.image.write(to:source)
         try drafts.save(body:RichMessageBody(text:"Draft"),attachment:source)
         try FileManager.default.removeItem(at:source)
-        try drafts.save(body:RichMessageBody(text:"Still editing"),attachment:source)
+        let stroke = PhotoStroke(points: [CGPoint(x: 0.5, y: 0.5)], width: 0.03, color: [1, 0, 0, 1])
+        try drafts.save(body:RichMessageBody(text:"Still editing"),attachment:source,strokes:[stroke])
         let restored=try drafts.load()!
         precondition(restored.body.plainText == "Still editing" && FileManager.default.fileExists(atPath:restored.attachment!.path))
+        precondition(restored.strokes == [stroke])
         let other=MessageDraftStore(profile:"pair-two",directory:root.appendingPathComponent("drafts"))
         let otherDraft=try other.load(); precondition(otherDraft == nil)
         drafts.clear(); let clearedDraft=try drafts.load(); precondition(clearedDraft == nil)

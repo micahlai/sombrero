@@ -5,6 +5,7 @@ import PetCore
 struct MessageDraft {
     let body: RichMessageBody
     let attachment: URL?
+    let strokes: [PhotoStroke]
 }
 
 /// An unsent draft belongs to one server/pair/device, just like the outbox.
@@ -15,6 +16,7 @@ final class MessageDraftStore {
         let body: RichMessageBody
         let attachmentName: String?
         let originalURL: URL?
+        let strokes: [PhotoStroke]?
     }
     private let root: URL
     private let manager=FileManager.default
@@ -27,9 +29,9 @@ final class MessageDraftStore {
     }
     func load() throws -> MessageDraft? {
         guard let saved=try read() else { return nil }
-        return MessageDraft(body:saved.body,attachment:try localURL(saved.attachmentName))
+        return MessageDraft(body:saved.body,attachment:try localURL(saved.attachmentName),strokes:saved.strokes ?? [])
     }
-    func save(body: RichMessageBody, attachment: URL?) throws {
+    func save(body: RichMessageBody, attachment: URL?, strokes: [PhotoStroke] = []) throws {
         guard body.isValid else { throw MessageServiceError.invalidMessage }
         let previous=try read()
         try manager.createDirectory(at:root,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
@@ -55,7 +57,7 @@ final class MessageDraftStore {
             }
         }
         do {
-            let data=try JSONEncoder().encode(Saved(body:body,attachmentName:attachmentName,originalURL:attachment))
+            let data=try JSONEncoder().encode(Saved(body:body,attachmentName:attachmentName,originalURL:attachment,strokes:strokes.isEmpty ? nil : strokes))
             try data.write(to:file,options:.atomic)
             try manager.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
         } catch {

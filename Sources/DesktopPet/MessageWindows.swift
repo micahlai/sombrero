@@ -51,7 +51,7 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
     var onCameraDeviceSelected: ((String) -> Void)?
     var onStopCamera: (() -> Void)?
     var onClose: (() -> Void)?
-    var onDraftChanged: ((NSAttributedString, URL?) -> Void)?
+    var onDraftChanged: ((NSAttributedString, URL?, [PhotoStroke]) -> Void)?
 
     private let editor = PolaroidTextView()
     private let media = MessageMediaView()
@@ -67,6 +67,13 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
     private let nextFilter = PolaroidButton("Next filter", drawing: .next, target: nil, action: nil)
     private let filterName = PolaroidStyle.label(CameraFilter.original.rawValue)
     private var filterIndex = 0
+    private let drawing = PhotoDrawingView()
+    private let drawButton = PolaroidButton("Draw", target: nil, action: nil)
+    private let eraserButton = PolaroidButton("Eraser", target: nil, action: nil)
+    private let drawingColor = NSColorWell()
+    private let penSize = NSSlider(value: 6, minValue: 1, maxValue: 24, target: nil, action: nil)
+    private var drawingActive = false
+    var hasPhotoDrawing: Bool { !drawing.strokes.isEmpty }
     private let cameraControls = NSView()
     private let topControls = NSView()
     private let attachButton = PolaroidButton("Attach photo or video", drawing: .attachment, target: nil, action: nil)
@@ -91,10 +98,21 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
         media.translatesAutoresizingMaskIntoConstraints = true
         media.onDrop = { [weak self] url in self?.chooseAttachment(url) }
         paper.addSubview(media)
+        media.addSubview(drawing)
+        drawing.setAccessibilityLabel("Draw on photo")
+        drawing.onChange = { [weak self] in self?.notifyDraftChanged() }
         cameraPreviewHost.autoresizingMask = [.width, .height]; media.addSubview(cameraPreviewHost)
         cameraPreviewHost.isHidden = true
         paper.addSubview(topControls)
         [closeButton, cameraButton, attachButton, removeButton, cameraControls].forEach { topControls.addSubview($0) }
+        [drawButton, drawingColor, penSize, eraserButton].forEach { topControls.addSubview($0) }
+        drawButton.target = self; drawButton.action = #selector(toggleDrawing)
+        eraserButton.target = self; eraserButton.action = #selector(toggleEraser)
+        drawingColor.color = drawing.color
+        drawingColor.setAccessibilityLabel("Pen color")
+        drawingColor.target = self; drawingColor.action = #selector(changeDrawingColor)
+        penSize.setAccessibilityLabel("Pen size")
+        penSize.target = self; penSize.action = #selector(changePenSize)
         closeButton.target = self; closeButton.action = #selector(closeWindow)
         attachButton.target = self; attachButton.action = #selector(pickAttachment)
         removeButton.target = self; removeButton.action = #selector(removeAttachment)
@@ -132,12 +150,17 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
 
     private func layoutPaper() {
         media.frame = paper.mediaRect; cameraPreviewHost.frame = media.bounds
+        drawing.frame = media.bounds
         topControls.frame = paper.controlsRect
         let height = topControls.bounds.height
         closeButton.frame = NSRect(x: 0, y: 0, width: 22, height: height)
         cameraButton.frame = NSRect(x: 29, y: 0, width: 57, height: height)
         attachButton.frame = NSRect(x: 92, y: 0, width: 27, height: height)
         removeButton.frame = NSRect(x: 121, y: 0, width: 25, height: height)
+        drawButton.frame = NSRect(x: 151, y: 0, width: 54, height: height)
+        drawingColor.frame = NSRect(x: 211, y: 0, width: 30, height: height)
+        penSize.frame = NSRect(x: 248, y: 0, width: 78, height: height)
+        eraserButton.frame = NSRect(x: 332, y: 0, width: 65, height: height)
         let cameraX: CGFloat = attachmentURL == nil ? 128 : 152
         cameraControls.frame = NSRect(x: cameraX, y: 0, width: topControls.bounds.width-cameraX, height: height)
         let shutterX = cameraControls.bounds.width - 31
@@ -165,23 +188,31 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
         window.makeFirstResponder(editor)
     }
 
-    func setDraft(text: NSAttributedString, attachmentURL: URL?) {
+    func setDraft(text: NSAttributedString, attachmentURL: URL?, strokes: [PhotoStroke] = []) {
         editor.textStorage?.setAttributedString(MessageRichText.attributed(from: MessageRichText.body(from: text)))
         if text.length == 0 {
             editor.typingAttributes = [.font: AppTypography.font(size:18), .foregroundColor: PolaroidStyle.ink]
         }
-        setAttachment(attachmentURL); updateAvailability()
+        setAttachment(attachmentURL, strokes: strokes)
     }
 
-    func setAttachment(_ url: URL?) {
+    func setAttachment(_ url: URL?) { setAttachment(url, strokes: []) }
+
+    private func setAttachment(_ url: URL?, strokes: [PhotoStroke]) {
         attachmentURL = url
+        drawingActive = false
+        drawing.photo = nil
+        drawing.strokes = strokes
         let wasUsingCamera = cameraActive
         setCameraPreviewActive(false, ready: false)
         if wasUsingCamera { onStopCamera?() }
         removeButton.isHidden = url == nil
         if let url {
             media.load(url: url) { [weak self] error in
-                if let error { self?.status.stringValue = error.localizedDescription }
+                guard let self else { return }
+                if let error { self.status.stringValue = error.localizedDescription }
+                self.drawing.photo = self.media.photo
+                self.updateAvailability()
             }
         } else { media.clear(message: "Camera preview") }
         layoutPaper(); updateAvailability(); notifyDraftChanged()
@@ -246,11 +277,23 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
         }
         editor.needsDisplay=true; updateAvailability(); notifyDraftChanged()
     }
-    private func notifyDraftChanged() { onDraftChanged?(draftText, attachmentURL) }
+    private func notifyDraftChanged() { onDraftChanged?(draftText, attachmentURL, drawing.strokes) }
     private func updateAvailability() {
         sendButton.isEnabled = hasDraft && !busy && !cameraActive
         removeButton.isEnabled = attachmentURL != nil && !busy
         cameraButton.isEnabled = !busy
+        cameraControls.isHidden = !cameraActive
+        let photoVisible = drawing.photo != nil && !cameraActive
+        drawButton.isHidden = !photoVisible
+        drawButton.isEnabled = !busy
+        drawing.isHidden = !photoVisible
+        drawing.isDrawingEnabled = photoVisible && drawingActive && !busy
+        drawButton.title = drawingActive ? "Done" : "Draw"
+        eraserButton.title = drawing.erases ? "Pen" : "Eraser"
+        for control in [drawingColor, penSize, eraserButton] as [NSControl] {
+            control.isHidden = !photoVisible || !drawingActive
+            control.isEnabled = !busy
+        }
         captureButton.isEnabled = cameraActive && cameraReady && !busy
         previousFilter.isEnabled = captureButton.isEnabled
         nextFilter.isEnabled = captureButton.isEnabled
@@ -258,9 +301,31 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
         devicePicker.isEnabled = cameraActive && cameraReady && !busy && devicePicker.numberOfItems > 1
         formatButtons.forEach { $0.isEnabled = !busy }
     }
+    @objc private func toggleDrawing() {
+        drawingActive.toggle()
+        updateAvailability()
+    }
+    @objc private func toggleEraser() {
+        drawing.erases.toggle()
+        updateAvailability()
+    }
+    @objc private func changeDrawingColor() {
+        drawing.color = drawingColor.color
+        drawing.erases = false
+        updateAvailability()
+    }
+    @objc private func changePenSize() { drawing.penSize = CGFloat(penSize.doubleValue) }
+
     @objc private func send() {
         guard sendButton.isEnabled else { return }
-        onSend?(draftText, attachmentURL)
+        guard hasPhotoDrawing else { onSend?(draftText, attachmentURL); return }
+        do {
+            let flattened = try drawing.flattenedPhoto()
+            defer { try? FileManager.default.removeItem(at: flattened) }
+            onSend?(draftText, flattened)
+        } catch {
+            setStatus("Could not export the drawing: \(error.localizedDescription)")
+        }
     }
     @objc private func pickAttachment() {
         guard !busy else { return }
@@ -567,10 +632,7 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
 private final class PolaroidImageView: NSImageView {
     override func draw(_ dirtyRect: NSRect) {
         guard let image, image.size.width > 0, image.size.height > 0 else { return }
-        let scale = max(bounds.width / image.size.width, bounds.height / image.size.height)
-        let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
-        let destination = NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
-                                 width: size.width, height: size.height)
+        let destination = PhotoDrawingView.photoRect(for: image, in: bounds)
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: bounds).addClip()
         image.draw(in: destination, from: .zero, operation: .sourceOver, fraction: 1,
@@ -582,6 +644,7 @@ private final class PolaroidImageView: NSImageView {
 private final class MessageMediaView: NSView {
     var onDrop: ((URL) -> Void)?
     private let image = PolaroidImageView()
+    var photo: NSImage? { image.image }
     private let video = AVPlayerView()
     private let label = NSTextField(wrappingLabelWithString: "Choose a photo or video, or drop one here.")
     private var observation: NSKeyValueObservation?
