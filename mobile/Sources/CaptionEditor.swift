@@ -60,6 +60,15 @@ struct CaptionTextView: UIViewRepresentable {
         view.backgroundColor = .clear
         view.tintColor = CardStyle.uiInk
         view.delegate = context.coordinator
+        let toolbar = UIToolbar()
+        toolbar.items = [
+            .flexibleSpace(),
+            UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak view] _ in
+                view?.resignFirstResponder()
+            })
+        ]
+        toolbar.sizeToFit()
+        view.inputAccessoryView = toolbar
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         editor.view = view
         return view

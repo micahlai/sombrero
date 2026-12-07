@@ -21,7 +21,14 @@ targets:
     platform: iOS
     sources:
       - Sources
+      - Shared/WidgetPhotoLibrary.swift
       - Assets.xcassets
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: Settings.bundle
+        type: folder
+        buildPhase: resources
+      - ../Sources/DesktopPet/MessageGallery.swift
       - ../Sources/DesktopPet/CameraFilter.swift
       - ../Sources/DesktopPet/DailyBibleStore.swift
       - ../Sources/DesktopPet/MessageCredentials.swift
@@ -49,22 +56,62 @@ targets:
     dependencies:
       - target: PetCore
         embed: false
+      - target: SombreroWidget
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.micahlai.sombrero.mobile
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
-        TARGETED_DEVICE_FAMILY: "1"
+        DEVELOPMENT_TEAM: 98RU8TVC42
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Shared/WidgetAccess.entitlements
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
     info:
       path: Info.plist
       properties:
         CFBundleDisplayName: "sombrero."
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSRequiresIPhoneOS: true
+        NSPhotoLibraryUsageDescription: Save photos and videos from your messages to the sombrero album.
         NSCameraUsageDescription: Take a photo when you choose Camera in a Sombrero message.
         ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+  SombreroWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widget
+        excludes: [Info.plist]
+      - Shared/WidgetPhotoLibrary.swift
+      - ../Sources/PetAssets/Resources/FinalDuck/1a/1a0000.png
+      - ../Sources/PetAssets/Resources/FinalDuck/1b/1b0012.png
+      - ../Sources/PetAssets/Resources/FinalDuck/1c/1c0008.png
+      - ../Sources/PetAssets/Resources/FinalDuck/3a/3a0000.png
+      - ../Sources/PetAssets/Resources/FinalDuck/3a/3a0004.png
+      - ../Sources/PetAssets/Resources/FinalDuck/3b/3b0009.png
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.micahlai.sombrero.mobile.widget
+        DEVELOPMENT_TEAM: 98RU8TVC42
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Shared/WidgetAccess.entitlements
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: Sombrero
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
 schemes:
   Sombrero:
     build:

@@ -25,7 +25,6 @@ final class MobilePet: ObservableObject {
 
     @Published private(set) var speech = SpeechFrame()
     @Published private(set) var showsAwayOptions = false
-    @Published private(set) var speechIsReader = false
     @Published private(set) var isAway = false
     @Published private(set) var draggedOrigin: CGPoint?
     @Published private(set) var pose = Pose()
@@ -61,9 +60,7 @@ final class MobilePet: ObservableObject {
     init() {
         let sprites = SpriteLibrary(directory: Bundle.main.resourceURL?.appendingPathComponent("FinalDuck"))
         self.sprites = sprites
-        let restingStates: [DuckState] = [.look, .alternateLook, .sitting, .sittingLook]
-        let restingBounds = restingStates.compactMap { sprites.occupiedBounds(state: $0) }.reduce(CGRect.null) { $0.union($1) }
-        gestureBounds = restingBounds.isNull ? CGRect(x: 0.3, y: 0.25, width: 0.4, height: 0.45) : restingBounds
+        gestureBounds = sprites.occupiedBounds(state: .look) ?? CGRect(x: 0.3, y: 0.25, width: 0.4, height: 0.45)
         sideCut = sprites.frame(state: .peek, index: 0).map { frame in
             frame.placement.minX + frame.placement.width * PetConstants.ScreenEntry.sourceCutX / Double(frame.image.width)
         } ?? 0.5
@@ -84,7 +81,6 @@ final class MobilePet: ObservableObject {
         isAway = false
         draggedOrigin = nil
         showsAwayOptions = false
-        speechIsReader = false
         speechPlayback = SpeechBubblePlayback()
         publishSpeech()
         let roll = Double.random(in: 0..<1)
@@ -123,7 +119,6 @@ final class MobilePet: ObservableObject {
                 self.request = nil
                 controller.setDialogueOpen(true)
                 if panel == .bible {
-                    speechIsReader = true
                     speechPlayback.open()
                     publishSpeech()
                 }
@@ -149,13 +144,17 @@ final class MobilePet: ObservableObject {
             if speechPlayback.wantsOpen {
                 closeSpeech()
             } else {
-                showsAwayOptions = false
-                speechIsReader = false
-                speechPlayback.open()
-                controller.setDialogueOpen(true)
-                publishSpeech()
+                openDialogueMenu()
             }
         }
+    }
+
+    func openDialogueMenu() {
+        guard panel == nil, request == nil, !isEntering, !isAway, !speechPlayback.wantsOpen else { return }
+        showsAwayOptions = false
+        speechPlayback.open()
+        controller.setDialogueOpen(true)
+        publishSpeech()
     }
 
     func closeSpeech() {
@@ -268,12 +267,14 @@ struct PetStage: View {
                         .contentShape(Rectangle())
                         .position(x: paint.midX, y: paint.midY)
                         .gesture(drag(in: size, origin: origin, viewport: viewport)
-                            .exclusively(before: TapGesture().onEnded { pet.pet() }))
+                            .exclusively(before: TapGesture(count: 2).onEnded { pet.openDialogueMenu() }
+                                .exclusively(before: TapGesture().onEnded { pet.pet() })))
                         .accessibilityElement()
                         .accessibilityLabel("Sombrero")
-                        .accessibilityHint("Tap to pet. Drag to move.")
+                        .accessibilityHint("Tap to pet. Double-tap to open the menu. Drag to move.")
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction { pet.pet() }
+                        .accessibilityAction(named: Text("Open menu")) { pet.openDialogueMenu() }
                     if pet.panel == nil, hasUnread, !pet.speech.visible, pet.notificationImage != nil {
                         Button { openMessage(.inbox) } label: {
                             TimelineView(.animation(minimumInterval: 1.0 / 6)) { context in
@@ -293,7 +294,7 @@ struct PetStage: View {
                 if pet.speech.visible {
                     let workArea = CGRect(x: 8, y: min(94, size.height / 4),
                                           width: max(1, size.width - 16), height: max(1, size.height - 132))
-                    let preferred = MobileSpeechBubble.preferredSize(reader: pet.speechIsReader, away: pet.showsAwayOptions)
+                    let preferred = MobileSpeechBubble.preferredSize(reader: pet.panel == .bible, away: pet.showsAwayOptions)
                     let placement = MobileSpeechBubble.placement(around: paint, in: workArea, preferred: preferred)
                     MobileSpeechBubble(pet: pet, hasUnread: hasUnread, flipped: placement.flipped,
                                        openMessage: openMessage)
@@ -303,9 +304,6 @@ struct PetStage: View {
             }
             .coordinateSpace(name: "pet-stage")
             .clipped()
-        }
-        .onChange(of: pet.isEntering) { _, entering in
-            if entering { dragStart = nil }
         }
         .onReceive(timer) { _ in pet.tick(ProcessInfo.processInfo.systemUptime) }
     }

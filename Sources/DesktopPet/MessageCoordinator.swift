@@ -158,7 +158,7 @@ final class MessageCoordinator {
     }
     func showInbox() {
         guard service.configuration != nil || testPhoto != nil else { showSettings(); return }
-        if inbox?.window.isVisible == true { inbox?.show(messages:service.messages,selectedID:nil); return }
+        if inbox?.window.isVisible == true { inbox?.show(messages:inboxMessages,selectedID:nil); return }
         if pendingComposer || composer.window.isVisible { closeWindows() }
         pendingInbox=true; onRoutineRequested?(.photoShow); onWindowsChanged?()
     }
@@ -198,6 +198,11 @@ final class MessageCoordinator {
             if inbox == nil || inboxDeviceID != deviceID {
                 inbox?.window.orderOut(nil)
                 let viewer=MessageInboxWindow(currentDeviceID:deviceID)
+                viewer.galleryAttachmentURL = { [weak self] message in
+                    guard let self else { return nil }
+                    if message.id == testPhoto?.id { return MessageArtwork.testPhotoURL }
+                    return try await service.attachmentURL(for: message)
+                }
                 viewer.onAttachmentNeeded = { [weak self, weak viewer] message in
                     guard let viewer else { return }; self?.loadAttachment(message,in:viewer)
                 }

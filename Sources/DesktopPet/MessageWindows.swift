@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import AVKit
 import UniformTypeIdentifiers
 import PetCore
@@ -68,6 +69,7 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
     private let drawing = PhotoDrawingView()
     private let drawButton = PolaroidButton("Draw", target: nil, action: nil)
     private let eraserButton = PolaroidButton("Eraser", target: nil, action: nil)
+    private let undoDrawingButton = PolaroidButton("Undo", target: nil, action: nil)
     private let drawingColor = NSColorWell()
     private let penSize = NSSlider(value: 6, minValue: 1, maxValue: 24, target: nil, action: nil)
     private var drawingActive = false
@@ -98,14 +100,19 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
         paper.addSubview(media)
         media.addSubview(drawing)
         drawing.setAccessibilityLabel("Draw on photo")
-        drawing.onChange = { [weak self] in self?.notifyDraftChanged() }
+        drawing.onChange = { [weak self] in
+            self?.updateAvailability()
+            self?.notifyDraftChanged()
+        }
         cameraPreviewHost.autoresizingMask = [.width, .height]; media.addSubview(cameraPreviewHost)
         cameraPreviewHost.isHidden = true
         paper.addSubview(topControls)
         [closeButton, cameraButton, attachButton, removeButton, cameraControls].forEach { topControls.addSubview($0) }
-        [drawButton, drawingColor, penSize, eraserButton].forEach { topControls.addSubview($0) }
+        [drawButton, drawingColor, penSize, eraserButton, undoDrawingButton].forEach { topControls.addSubview($0) }
         drawButton.target = self; drawButton.action = #selector(toggleDrawing)
         eraserButton.target = self; eraserButton.action = #selector(toggleEraser)
+        undoDrawingButton.target = self; undoDrawingButton.action = #selector(undoDrawing)
+        undoDrawingButton.setAccessibilityLabel("Undo last stroke")
         drawingColor.color = drawing.color
         drawingColor.setAccessibilityLabel("Pen color")
         drawingColor.target = self; drawingColor.action = #selector(changeDrawingColor)
@@ -148,6 +155,7 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
     private func layoutPaper() {
         media.frame = paper.mediaRect; cameraPreviewHost.frame = media.bounds
         drawing.frame = media.bounds
+        drawing.refreshCursor()
         topControls.frame = paper.controlsRect
         let height = topControls.bounds.height
         closeButton.frame = NSRect(x: 0, y: 0, width: 22, height: height)
@@ -156,8 +164,9 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
         removeButton.frame = NSRect(x: 121, y: 0, width: 25, height: height)
         drawButton.frame = NSRect(x: 151, y: 0, width: 54, height: height)
         drawingColor.frame = NSRect(x: 211, y: 0, width: 30, height: height)
-        penSize.frame = NSRect(x: 248, y: 0, width: 78, height: height)
-        eraserButton.frame = NSRect(x: 332, y: 0, width: 65, height: height)
+        penSize.frame = NSRect(x: 245, y: 0, width: 60, height: height)
+        eraserButton.frame = NSRect(x: 309, y: 0, width: 53, height: height)
+        undoDrawingButton.frame = NSRect(x: 364, y: 0, width: 44, height: height)
         let cameraX: CGFloat = attachmentURL == nil ? 128 : 152
         cameraControls.frame = NSRect(x: cameraX, y: 0, width: topControls.bounds.width-cameraX, height: height)
         let shutterX = cameraControls.bounds.width - 31
@@ -291,6 +300,8 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
             control.isHidden = !photoVisible || !drawingActive
             control.isEnabled = !busy
         }
+        undoDrawingButton.isHidden = !photoVisible || !drawingActive
+        undoDrawingButton.isEnabled = !busy && hasPhotoDrawing
         captureButton.isEnabled = cameraActive && cameraReady && !busy
         for selector in [colorSelector, distortionSelector] {
             selector.isHidden = !cameraActive
@@ -314,6 +325,7 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
         updateAvailability()
     }
     @objc private func changePenSize() { drawing.penSize = CGFloat(penSize.doubleValue) }
+    @objc private func undoDrawing() { drawing.undoStroke() }
 
     @objc private func send() {
         guard sendButton.isEnabled else { return }
@@ -404,6 +416,7 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
     private(set) var isKept = false
     let window = PolaroidWindow(title: "A photo for you")
     var onAttachmentNeeded: ((ChatMessage) -> Void)?
+    var galleryAttachmentURL: ((ChatMessage) async throws -> URL?)?
     var onPresented: ((ChatMessage) -> Void)?
     var onClose: (() -> Void)?
     var onKeep: (() -> Void)?
@@ -417,6 +430,7 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
     private let status = PolaroidStyle.label(size: 11)
     private let previous = PolaroidButton("Previous", drawing: .previous, target: nil, action: nil)
     private let next = PolaroidButton("Next", drawing: .next, target: nil, action: nil)
+    private let gallery = PolaroidButton("Gallery", target: nil, action: nil)
     private let retry = PolaroidButton("Retry", target: nil, action: nil)
     private let keep = PolaroidButton("Keep", drawing: .send, target: nil, action: nil)
     private let close = PolaroidButton("Close", target: nil, action: nil)
@@ -429,6 +443,8 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
     private var selectedAttachmentURL: URL?
     private var generation = 0
     private var hasShown = false
+    private(set) var galleryWindow: PolaroidWindow?
+    private var galleryContent: NSHostingView<MessageGallery>?
 
     init(currentDeviceID: String) {
         self.currentDeviceID = currentDeviceID
@@ -448,10 +464,11 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
         text.textContainer?.widthTracksTextView = false
         text.textContainer?.heightTracksTextView = false
         paper.addSubview(text)
-        [heading,timestamp,count,status,previous,next,retry,keep,close,topClose].forEach { paper.addSubview($0) }
+        [heading,timestamp,count,status,previous,next,gallery,retry,keep,close,topClose].forEach { paper.addSubview($0) }
         count.alignment = .center
         previous.target = self; previous.action = #selector(previousMessage)
         next.target = self; next.action = #selector(nextMessage)
+        gallery.target = self; gallery.action = #selector(showGallery)
         retry.target = self; retry.action = #selector(retryAttachment); retry.isHidden = true
         keep.target = self; keep.action = #selector(keepPhoto)
         keep.toolTip = "Keep this Polaroid on screen and let the duck put its photo away"
@@ -469,10 +486,14 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
         }
         let top = paper.controlsRect
         topClose.frame = NSRect(x:top.minX,y:top.minY,width:22,height:top.height)
-        previous.frame = NSRect(x:top.midX-75,y:top.minY,width:24,height:top.height)
-        count.frame = NSRect(x:top.midX-45,y:top.minY+4,width:90,height:top.height)
-        next.frame = NSRect(x:top.midX+51,y:top.minY,width:24,height:top.height)
-        retry.frame = NSRect(x:top.maxX-50,y:top.minY,width:50,height:top.height)
+        gallery.frame = NSRect(x:top.maxX-58,y:top.minY,width:58,height:top.height)
+        let navHalfWidth = max(0, min(75, min(top.midX - topClose.frame.maxX - 2,
+                                              gallery.frame.minX - top.midX - 2)))
+        let arrowWidth = min(24, navHalfWidth * 2 / 3)
+        previous.frame = NSRect(x:top.midX-navHalfWidth,y:top.minY,width:arrowWidth,height:top.height)
+        count.frame = NSRect(x:previous.frame.maxX,y:top.minY+4,width:2*(navHalfWidth-arrowWidth),height:top.height)
+        next.frame = NSRect(x:top.midX+navHalfWidth-arrowWidth,y:top.minY,width:arrowWidth,height:top.height)
+        retry.frame = NSRect(x:media.frame.midX-25,y:media.frame.minY+8,width:50,height:24)
         let footer=paper.footerRect
         let metadataWidth = footer.width - 130
         let spacing: CGFloat = 4
@@ -524,7 +545,11 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
     }
     func setMessages(_ messages: [ChatMessage], selectedID: String? = nil) {
         let oldID = selectedMessage?.id
+        let priorMedia = self.messages.compactMap { $0.attachment == nil ? nil : $0.id }
         self.messages = messages.sorted { $0.createdAt < $1.createdAt }
+        if let galleryContent, priorMedia != self.messages.compactMap({ $0.attachment == nil ? nil : $0.id }) {
+            galleryContent.rootView = makeGallery()
+        }
         let preferredID = selectedID ?? oldID
         if let preferredID, let index = self.messages.firstIndex(where: { $0.id == preferredID }) { selection = index }
         else { selection = self.messages.firstIndex(where: { $0.recipientID == currentDeviceID && $0.readAt == nil }) ?? max(0, self.messages.count-1) }
@@ -551,9 +576,17 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
         setStatus(message); retry.isHidden = false; updateNavigation()
     }
     func windowWillClose(_ notification: Notification) {
+        if notification.object as? NSWindow === galleryWindow {
+            self.galleryWindow = nil
+            galleryContent = nil
+            return
+        }
+        galleryWindow?.close()
         active = false; generation += 1; loaded = false; media.clear(message: ""); onClose?()
     }
-    func windowDidBecomeKey(_ notification: Notification) { notifyPresentedIfReady() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        if notification.object as? NSWindow === window { notifyPresentedIfReady() }
+    }
     private var selectedMessage: ChatMessage? { messages.indices.contains(selection) ? messages[selection] : nil }
     private func updateHeading() {
         if let message = selectedMessage {
@@ -575,6 +608,7 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
         next.isEnabled = selection+1 < messages.count
         count.stringValue = messages.isEmpty ? "" : "\(selection+1) / \(messages.count)"
         [previous,count,next].forEach { $0.isHidden = isKept || messages.count < 2 }
+        gallery.isHidden = isKept
         keep.isEnabled = loaded && selectedMessage != nil; keep.isHidden = isKept
     }
     private func renderSelection() {
@@ -606,11 +640,54 @@ final class MessageInboxWindow: NSObject, NSWindowDelegate {
             self.onPresented?(message)
         }
     }
+    @objc private func showGallery() {
+        if let galleryWindow {
+            galleryWindow.makeKeyAndOrderFront(nil)
+            return
+        }
+        let popup = PolaroidWindow(title: "Message Gallery")
+        let hosting = NSHostingView(rootView: makeGallery())
+        popup.contentView = hosting
+        popup.delegate = self
+        popup.contentMinSize = NSSize(width: 240, height: 240 / MessageGallery.aspectRatio)
+        popup.contentAspectRatio = NSSize(width: 1137, height: 1383)
+        popup.hasShadow = true
+        let screen = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? window.frame
+        let width = min(420, screen.height * MessageGallery.aspectRatio)
+        let size = NSSize(width: width, height: width / MessageGallery.aspectRatio)
+        let gap: CGFloat = 10
+        let right = window.frame.maxX + gap
+        let left = window.frame.minX - size.width - gap
+        let hasRoomOnRight = right + size.width <= screen.maxX
+        let hasRoomOnLeft = left >= screen.minX
+        if !hasRoomOnRight, !hasRoomOnLeft, window.frame.width + gap + size.width <= screen.width {
+            window.setFrameOrigin(NSPoint(x: screen.minX, y: window.frame.minY))
+        }
+        let desiredX = hasRoomOnLeft && !hasRoomOnRight ? left : window.frame.maxX + gap
+        let x = max(screen.minX, min(desiredX, screen.maxX - size.width))
+        let y = max(screen.minY, min(window.frame.maxY, screen.maxY) - size.height)
+        popup.setFrame(NSRect(origin: NSPoint(x: x, y: y), size: size), display: false)
+        galleryContent = hosting
+        galleryWindow = popup
+        popup.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeGallery() -> MessageGallery {
+        MessageGallery(messages: messages,
+                       attachmentURL: { [weak self] message in try await self?.galleryAttachmentURL?(message) },
+                       select: { [weak self] message in
+                           guard let self, active, !isKept else { return }
+                           setMessages(messages, selectedID: message.id)
+                       },
+                       close: { [weak self] in self?.galleryWindow?.close() })
+    }
+
     @objc private func previousMessage() { guard selection > 0 else { return }; selection -= 1; renderSelection() }
     @objc private func nextMessage() { guard selection+1 < messages.count else { return }; selection += 1; renderSelection() }
     @objc private func closeWindow() { window.close() }
     @objc private func keepPhoto() {
         guard active, loaded, !isKept, selectedMessage != nil else { return }
+        galleryWindow?.close()
         isKept=true; window.level = .floating; window.hidesOnDeactivate=false
         updateNavigation(); onKeep?()
     }

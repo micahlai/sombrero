@@ -30,7 +30,7 @@ enum CardStyle {
     static func swiftFont(_ size: CGFloat) -> Font { Font(font(size)) }
 }
 
-private struct PaperLayout {
+struct PaperLayout {
     // Same 500-point paper coordinates as the Mac's PolaroidCanvas.
     static let width: CGFloat = 500
     static let height: CGFloat = width * 1384 / 1140
@@ -85,7 +85,7 @@ private struct PolaroidCard<Content: View>: View {
 private struct PaperButton: View {
     @Environment(\.isEnabled) private var isEnabled
     enum Glyph: Shape {
-        case close, remove, attachment, shutter, previous, next, down
+        case close, remove, attachment, shutter, previous, next
 
         func path(in rect: CGRect) -> Path {
             let x = rect.midX, y = rect.midY
@@ -116,10 +116,6 @@ private struct PaperButton: View {
                 path.move(to: CGPoint(x: x - d, y: y - 5))
                 path.addLine(to: CGPoint(x: x + d, y: y))
                 path.addLine(to: CGPoint(x: x - d, y: y + 5))
-            case .down:
-                path.move(to: CGPoint(x: x - 3, y: y - 1))
-                path.addLine(to: CGPoint(x: x, y: y + 2))
-                path.addLine(to: CGPoint(x: x + 3, y: y - 1))
             }
             return path
         }
@@ -164,6 +160,7 @@ private struct PaperButton: View {
 }
 
 struct Composer: View {
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var messages: MobileMessages
     var close: () -> Void
 
@@ -184,7 +181,19 @@ struct Composer: View {
 
     var body: some View {
         PolaroidCard { paper in
-            paper.put(PaperMedia { media(scale: paper.scale) }, in: paper.media)
+            paper.put(
+                PaperMedia {
+                    Color.clear
+                        .overlay { media(scale: paper.scale) }
+                        .overlay(alignment: .top) {
+                            if camera.isPreviewing {
+                                cameraSettings(scale: paper.scale)
+                                    .frame(height: max(38, 48 * paper.scale))
+                            }
+                        }
+                },
+                in: paper.media
+            )
             paper.put(caption(scale: paper.scale), in: paper.writing, alignment: .topLeading)
             paper.put(controls(scale: paper.scale), in: paper.controls, alignment: .leading)
             if camera.isPreviewing {
@@ -193,6 +202,12 @@ struct Composer: View {
             paper.put(footer(paper), in: paper.footer, alignment: .leading)
             if messages.pendingSend != nil {
                 paper.put(paper.label(messages.status, size: 11), in: paper.status, alignment: .leading)
+            }
+        }
+        .background {
+            if #available(iOS 17.2, *) {
+                HardwareShutter(enabled: canCapture && scenePhase == .active && !pickingFile
+                                && !pickingLibrary && messages.error == nil, action: capturePhoto)
             }
         }
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.image, .movie]) { result in
@@ -235,6 +250,13 @@ struct Composer: View {
     }
 
     private var busy: Bool { messages.pendingSend != nil }
+    private var canCapture: Bool { camera.isPreviewing && camera.frame != nil && !camera.isCapturing && !busy }
+
+    private func capturePhoto() {
+        guard canCapture else { return }
+        editor.endEditing()
+        camera.capture()
+    }
 
     private var hasDraft: Bool {
         attachment != nil || !editor.text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -273,12 +295,7 @@ struct Composer: View {
                     .disabled(busy)
             }
 
-            if camera.isPreviewing {
-                cameraPicker(scale: scale)
-                PaperButton(title: "Capture", scale: scale, glyph: .shutter, action: camera.capture)
-                    .frame(width: 31 * scale)
-                    .disabled(busy || camera.frame == nil || camera.isCapturing)
-            } else if let attachment, UIImage(contentsOfFile: attachment.path) != nil {
+            if !camera.isPreviewing, let attachment, UIImage(contentsOfFile: attachment.path) != nil {
                 PaperButton(title: drawing ? "Done" : "Draw", scale: scale) { drawing.toggle() }
                     .frame(width: 54 * scale)
                     .disabled(busy)
@@ -287,12 +304,14 @@ struct Composer: View {
                         .labelsHidden().frame(width: 30 * scale)
                         .onChange(of: ink) { _, _ in erasing = false }
                     Slider(value: $width, in: 1...24).accessibilityLabel("Pen size")
-                        .frame(width: 78 * scale)
+                        .frame(width: 57 * scale)
                     PaperButton(title: erasing ? "Pen" : "Eraser", scale: scale) { erasing.toggle() }
-                        .frame(width: 65 * scale)
-                        .contextMenu {
-                            Button("Undo stroke") { if !strokes.isEmpty { strokes.removeLast() } }.disabled(strokes.isEmpty)
-                        }
+                        .frame(width: 53 * scale)
+                    PaperButton(title: "Undo", scale: scale, label: "Undo last stroke") {
+                        if !strokes.isEmpty { strokes.removeLast() }
+                    }
+                    .frame(width: 43 * scale)
+                    .disabled(busy || strokes.isEmpty)
                 }
                 Spacer(minLength: 0)
             } else {
@@ -302,39 +321,37 @@ struct Composer: View {
         .frame(height: max(26, 28 * scale))
     }
 
-    private func cameraPicker(scale: CGFloat) -> some View {
-        Menu {
-            ForEach(camera.devices, id: \.uniqueID) { device in
-                Button { camera.selectCamera(device.uniqueID) } label: {
-                    if device.uniqueID == camera.selection { Label(device.localizedName, systemImage: "checkmark") }
-                    else { Text(device.localizedName) }
+    private func cameraSettings(scale: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            PaperButton(title: "Capture", scale: scale, glyph: .shutter, action: capturePhoto)
+                .frame(width: 64 * scale)
+                .disabled(!canCapture)
+            HStack(spacing: 3 * scale) {
+                ForEach(camera.lensOptions) { lens in
+                    PaperButton(title: lens.title, scale: scale, filled: lens.id == camera.selectedLens,
+                                label: "Lens \(lens.title)") {
+                        camera.selectLens(lens)
+                    }
+                    .frame(width: max(31, 40 * scale))
+                    .accessibilityAddTraits(lens.id == camera.selectedLens ? .isSelected : [])
                 }
             }
-        } label: {
-            HStack(spacing: 4 * scale) {
-                Text(camera.devices.first { $0.uniqueID == camera.selection }?.localizedName ?? "Camera")
-                    .font(CardStyle.swiftFont(12 * scale))
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                PaperButton.Glyph.down.stroke(style: StrokeStyle(lineWidth: 1.3, lineCap: .round, lineJoin: .round))
-                    .frame(width: 16, height: 12)
-                    .scaleEffect(scale)
-            }
-            .padding(.horizontal, 4 * scale)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
+            .frame(maxWidth: .infinity)
+            PaperButton(title: "Flip", scale: scale, label: "Flip camera", action: camera.flipCamera)
+                .frame(width: 64 * scale)
+                .disabled(!camera.canFlip)
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(CardStyle.ink)
-        .accessibilityLabel("Choose camera")
-        .disabled(busy || camera.isCapturing || camera.devices.count < 2)
+        .background(Color(red: 0.98, green: 0.92, blue: 0.78).opacity(0.88))
+        .disabled(busy || camera.isCapturing || camera.lensOptions.isEmpty)
     }
 
     private func filters(scale: CGFloat) -> some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 10 * scale) {
             FilterArrows(category: "Color", title: camera.filters.color.rawValue, scale: scale, step: camera.stepColor)
             FilterArrows(category: "Distortion", title: camera.filters.distortion.rawValue, scale: scale, step: camera.stepDistortion)
         }
+        .frame(maxWidth: 348 * scale)
+        .frame(maxWidth: .infinity, alignment: .center)
         .disabled(busy || camera.isCapturing)
     }
 
@@ -378,9 +395,12 @@ struct Composer: View {
 
     @ViewBuilder private func media(scale: CGFloat) -> some View {
         if camera.isPreviewing, let frame = camera.frame {
-            Image(decorative: frame, scale: 1).resizable().scaledToFill()
-                .allowsHitTesting(false)
-                .accessibilityLabel("Camera preview")
+            Color.black.overlay {
+                Image(decorative: frame, scale: 1).resizable().scaledToFill()
+            }
+            .clipped()
+            .allowsHitTesting(false)
+            .accessibilityLabel("Camera preview")
         } else if camera.isPreviewing {
             PaperMediaLabel(title: "Camera preview", scale: scale)
         } else if let attachment {
@@ -426,6 +446,32 @@ struct Composer: View {
                 editor.endEditing()
             }
         } catch { messages.error = error.localizedDescription }
+    }
+}
+
+@available(iOS 17.2, *)
+private struct HardwareShutter: UIViewRepresentable {
+    let enabled: Bool
+    let action: () -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.addInteraction(context.coordinator.interaction)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.action = action
+        context.coordinator.interaction.isEnabled = enabled
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator {
+        var action: (() -> Void)?
+        lazy var interaction = AVCaptureEventInteraction { [weak self] event in
+            if event.phase == .ended { self?.action?() }
+        }
     }
 }
 
@@ -495,20 +541,55 @@ private struct FilterArrows: View {
 
 struct Inbox: View {
     @ObservedObject var messages: MobileMessages
+    @ObservedObject var favorites: WidgetFavorites
     var close: () -> Void
-    var keep: (ChatMessage) -> Void
     @State private var selectedID: String?
+    @State private var gallery = false
 
     var body: some View {
+        GeometryReader { geometry in
+            let galleryHeight = max(1, min(geometry.size.height * 0.57,
+                                           (geometry.size.width - 16) / MessageGallery.aspectRatio))
+            VStack(spacing: 4) {
+                viewer
+                    .frame(maxHeight: gallery ? max(1, geometry.size.height - galleryHeight - 4) : nil)
+                if gallery {
+                    MessageGallery(messages: messages.history,
+                                   attachmentURL: messages.service.attachmentURL(for:),
+                                   select: { selectedID = $0.id },
+                                   close: { gallery = false },
+                                   favoriteIDs: favorites.ids,
+                                   toggleFavorite: { message in
+                                       Task {
+                                           do { try await favorites.toggle(message, service: messages.service) }
+                                           catch { messages.error = error.localizedDescription }
+                                       }
+                                   })
+                        .frame(width: galleryHeight * MessageGallery.aspectRatio, height: galleryHeight)
+                        .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .top)
+        }
+        .onChange(of: messages.history, initial: true) { _, history in
+            if !history.contains(where: { $0.id == selectedID }) {
+                selectedID = history.first { !messages.isSent($0) && $0.readAt == nil }?.id ?? history.last?.id
+            }
+        }
+        .messageError(messages)
+    }
+
+    private var viewer: some View {
         Group {
             if let selectedID, let index = messages.history.firstIndex(where: { $0.id == selectedID }) {
                 let message = messages.history[index]
                 ReceivedMessage(messages: messages, message: message,
                                 navigation: InboxNavigation(index: index, count: messages.history.count, select: select),
-                                close: close, keep: { keep(message) })
+                                actions: inboxActions, close: close)
                     .id(message.id)
             } else {
                 PolaroidCard { paper in
+                    inboxActions(paper)
                     paper.put(PaperButton(title: "Close", scale: paper.scale, glyph: .close, action: close),
                               in: CGRect(x: paper.controls.minX, y: paper.controls.minY, width: 22, height: max(28, paper.controls.height)))
                     paper.put(PaperMediaLabel(title: "A message will appear here when it arrives.", scale: paper.scale), in: paper.media)
@@ -517,12 +598,12 @@ struct Inbox: View {
                 }
             }
         }
-        .onChange(of: messages.history, initial: true) { _, history in
-            if !history.contains(where: { $0.id == selectedID }) {
-                selectedID = history.first { !messages.isSent($0) && $0.readAt == nil }?.id ?? history.last?.id
-            }
-        }
-        .messageError(messages)
+    }
+
+    private func inboxActions(_ paper: PaperLayout) -> some View {
+        paper.put(PaperButton(title: "Gallery", scale: paper.scale) { gallery = true }.disabled(gallery),
+                  in: CGRect(x: paper.controls.maxX - 58, y: paper.controls.minY,
+                             width: 58, height: max(28, paper.controls.height)))
     }
 
     private func select(_ index: Int) {
@@ -536,21 +617,21 @@ struct InboxNavigation {
     let select: (Int) -> Void
 }
 
-struct ReceivedMessage: View {
+struct ReceivedMessage<Actions: View>: View {
     @ObservedObject var messages: MobileMessages
     let message: ChatMessage
     var navigation: InboxNavigation? = nil
+    let actions: (PaperLayout) -> Actions
     let close: () -> Void
-    var keep: (() -> Void)? = nil
 
     @State private var photo: UIImage?
     @State private var player: AVPlayer?
-    @State private var loaded = false
     @State private var loadError: String?
     @State private var retry = 0
 
     var body: some View {
         PolaroidCard { paper in
+            actions(paper)
             paper.put(PaperMedia { media(scale: paper.scale) }, in: paper.media)
             let size = CGSize(width: paper.writing.width * paper.scale, height: paper.writing.height * paper.scale)
             paper.put(PolaroidMessageText(message: message.body, scale: paper.scale, size: size), in: paper.writing)
@@ -562,7 +643,7 @@ struct ReceivedMessage: View {
             }
             if let loadError {
                 paper.put(PaperButton(title: "Retry", scale: paper.scale) { retry += 1 },
-                          in: CGRect(x: paper.controls.maxX - 50, y: paper.controls.minY, width: 50, height: max(28, paper.controls.height)))
+                          in: CGRect(x: paper.media.midX - 25, y: paper.media.maxY - 34, width: 50, height: 28))
                 paper.put(paper.label(loadError, size: 11), in: paper.status, alignment: .leading)
             }
             paper.put(footer(paper), in: paper.footer, alignment: .leading)
@@ -593,11 +674,6 @@ struct ReceivedMessage: View {
             paper.label(DateFormatter.localizedString(from: message.createdAt, dateStyle: .medium, timeStyle: .short), size: 11)
                 .layoutPriority(1)
             Spacer(minLength: 0)
-            if let keep {
-                PaperButton(title: "Keep", scale: paper.scale, filled: true, action: keep)
-                    .frame(width: 60 * paper.scale)
-                    .disabled(!loaded)
-            }
             PaperButton(title: "Close", scale: paper.scale, action: close)
                 .frame(width: 64 * paper.scale)
         }
@@ -638,7 +714,6 @@ struct ReceivedMessage: View {
             }
             await Task.yield()
             try Task.checkCancellation()
-            loaded = true
             messages.markRead(message)
         } catch is CancellationError {} catch {
             player = nil

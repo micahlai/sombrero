@@ -7,8 +7,17 @@ import ImageIO
 @MainActor
 final class MobileCamera: ObservableObject {
     @Published private(set) var filters = CameraFilters()
-    @Published private(set) var selection = ""
-    @Published private(set) var devices: [AVCaptureDevice] = []
+    struct Lens: Identifiable {
+        let factor: CGFloat
+        let displayFactor: CGFloat
+
+        var id: CGFloat { factor }
+        var title: String { Double(displayFactor).formatted(.number.precision(.fractionLength(0...1))) + "×" }
+    }
+
+    @Published private(set) var lensOptions: [Lens] = []
+    @Published private(set) var selectedLens: CGFloat?
+    @Published private(set) var canFlip = false
     @Published private(set) var isPreviewing = false
     @Published private(set) var isCapturing = false
     @Published private(set) var frame: CGImage?
@@ -16,6 +25,9 @@ final class MobileCamera: ObservableObject {
     var onError: ((String) -> Void)?
 
     private let worker = CameraWorker()
+    private var cameras: [AVCaptureDevice] = []
+    private var selectedCamera: AVCaptureDevice?
+    private var preferredZoom: [String: CGFloat] = [:]
     private var sessionID = UUID()
 
     func start() {
@@ -32,23 +44,46 @@ final class MobileCamera: ObservableObject {
                 fail("Allow Camera access for Sombrero in Settings.")
                 return
             }
-            devices = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera],
-                                                       mediaType: .video, position: .unspecified).devices
-            guard let device = devices.first(where: { $0.uniqueID == selection })
-                ?? devices.first(where: { $0.position == .front }) ?? devices.first else {
+            let types: [AVCaptureDevice.DeviceType] = [
+                .builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera
+            ]
+            let discovered = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video,
+                                                               position: .unspecified).devices
+            cameras = [AVCaptureDevice.Position.front, .back].compactMap { position in
+                types.lazy.compactMap { type in
+                    discovered.first { $0.position == position && $0.deviceType == type }
+                }.first
+            }
+            canFlip = cameras.count > 1
+            guard let device = cameras.first(where: { $0.position == selectedCamera?.position }) ?? cameras.first else {
                 fail("No camera is available.")
                 return
             }
-            selection = device.uniqueID
             open(device)
         }
     }
 
-    func selectCamera(_ id: String) {
-        guard id != selection, isPreviewing, !isCapturing,
-              let device = devices.first(where: { $0.uniqueID == id }) else { return }
-        selection = id
-        open(device)
+    func flipCamera() {
+        guard isPreviewing, !isCapturing, let selectedCamera,
+              let otherCamera = cameras.first(where: { $0.position != selectedCamera.position }) else { return }
+        open(otherCamera)
+    }
+
+    func selectLens(_ lens: Lens) {
+        guard isPreviewing, !isCapturing, let device = selectedCamera,
+              lensOptions.contains(where: { $0.id == lens.id }), selectedLens != lens.id else { return }
+        let previous = selectedLens
+        let id = sessionID
+        selectedLens = lens.id
+        preferredZoom[device.uniqueID] = lens.factor
+        worker.setZoom(lens.factor, device: device) { [weak self] error in
+            Task { @MainActor in
+                guard let self, self.sessionID == id, self.selectedLens == lens.id else { return }
+                self.selectedLens = previous
+                self.preferredZoom[device.uniqueID] = previous
+                self.onError?(error.localizedDescription)
+            }
+        }
     }
 
     func stepColor(by offset: Int) {
@@ -97,6 +132,8 @@ final class MobileCamera: ObservableObject {
         sessionID = UUID()
         isPreviewing = false
         isCapturing = false
+        lensOptions = []
+        selectedLens = nil
         frame = nil
         worker.stop()
     }
@@ -104,8 +141,18 @@ final class MobileCamera: ObservableObject {
     private func open(_ device: AVCaptureDevice) {
         let id = UUID()
         sessionID = id
+        selectedCamera = device
+        lensOptions = []
+        selectedLens = nil
         frame = nil
-        worker.start(device: device, filters: filters) { [weak self] result in
+        worker.start(device: device, filters: filters, preferredZoom: preferredZoom[device.uniqueID],
+                     configured: { [weak self] options, selected in
+            Task { @MainActor in
+                guard let self, self.sessionID == id else { return }
+                self.lensOptions = options
+                self.selectedLens = selected
+            }
+        }) { [weak self] result in
             Task { @MainActor in
                 guard let self, self.sessionID == id else { return }
                 switch result {
@@ -134,7 +181,9 @@ private final class CameraWorker: NSObject, AVCaptureVideoDataOutputSampleBuffer
     private var lastFrame = 0.0
     private var lastFace = 0.0
 
-    func start(device: AVCaptureDevice, filters: CameraFilters, preview: @escaping (Result<CGImage, Error>) -> Void) {
+    func start(device: AVCaptureDevice, filters: CameraFilters, preferredZoom: CGFloat?,
+               configured: @escaping ([MobileCamera.Lens], CGFloat) -> Void,
+               preview: @escaping (Result<CGImage, Error>) -> Void) {
         queue.async {
             self.close()
             self.filters = filters
@@ -165,6 +214,13 @@ private final class CameraWorker: NSObject, AVCaptureVideoDataOutputSampleBuffer
                 self.preview = preview
                 session.startRunning()
                 guard session.isRunning else { throw CameraError.unavailable }
+                let lenses = Self.lenses(for: device)
+                let selected = lenses.first { $0.factor == preferredZoom }
+                    ?? lenses.min(by: { abs($0.displayFactor - 1) < abs($1.displayFactor - 1) })
+                if let selected {
+                    try Self.applyZoom(selected.factor, to: device)
+                    configured(lenses, selected.factor)
+                }
             } catch {
                 self.close()
                 preview(.failure(error))
@@ -173,6 +229,43 @@ private final class CameraWorker: NSObject, AVCaptureVideoDataOutputSampleBuffer
     }
 
     func stop() { queue.async { self.close() } }
+
+    func setZoom(_ factor: CGFloat, device: AVCaptureDevice, onError: @escaping (Error) -> Void) {
+        queue.async {
+            guard let input = self.session?.inputs.first as? AVCaptureDeviceInput, input.device.uniqueID == device.uniqueID else {
+                return
+            }
+            do { try Self.applyZoom(factor, to: device) }
+            catch { onError(error) }
+        }
+    }
+
+    private static func applyZoom(_ factor: CGFloat, to device: AVCaptureDevice) throws {
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        device.videoZoomFactor = min(device.maxAvailableVideoZoomFactor, max(device.minAvailableVideoZoomFactor, factor))
+    }
+
+    private static func lenses(for device: AVCaptureDevice) -> [MobileCamera.Lens] {
+        let transitions = device.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat($0.doubleValue) }
+        let multiplier: CGFloat
+        if #available(iOS 18, *) {
+            multiplier = device.displayVideoZoomFactorMultiplier
+        } else if let wide = device.constituentDevices.firstIndex(where: { $0.deviceType == .builtInWideAngleCamera }),
+                  wide > 0, transitions.indices.contains(wide - 1) {
+            multiplier = 1 / transitions[wide - 1]
+        } else {
+            multiplier = 1
+        }
+        let wide = 1 / multiplier
+        var factors = [device.minAvailableVideoZoomFactor, wide] + transitions
+        if device.position == .back { factors.append(wide * 2) }
+        var labels: Set<String> = []
+        return factors.sorted()
+            .filter { $0 >= device.minAvailableVideoZoomFactor && $0 <= device.maxAvailableVideoZoomFactor }
+            .map { MobileCamera.Lens(factor: $0, displayFactor: $0 * multiplier) }
+            .filter { labels.insert($0.title).inserted }
+    }
 
     private func close() {
         session?.stopRunning()

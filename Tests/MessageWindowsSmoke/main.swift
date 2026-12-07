@@ -3,6 +3,7 @@ import AVKit
 import CoreImage
 import PetCore
 import PetAssets
+import SwiftUI
 let app=NSApplication.shared
 app.setActivationPolicy(.prohibited)
 func descendants(_ view:NSView)->[NSView] { view.subviews.flatMap { [$0]+descendants($0) } }
@@ -169,7 +170,15 @@ precondition(inboxLabels.contains { $0.stringValue == expectedTimestamp && $0.fr
 try snapshot(inbox.window.contentView!, name: "polaroid-timestamp")
 RunLoop.main.run(until:Date().addingTimeInterval(0.05))
 precondition(presented==["one"])
+let galleryButton = descendants(inbox.window.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Gallery" }!
+galleryButton.performClick(nil)
+guard let galleryPopup = inbox.galleryWindow else { fatalError("Gallery should open its own window") }
+precondition(inbox.window.attachedSheet == nil && galleryPopup.parent == nil && galleryPopup.isVisible)
+RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+precondition(presented == ["one"], "Browsing the gallery must not send another read receipt")
 inbox.window.close()
+precondition(!galleryPopup.isVisible && inbox.galleryWindow == nil,
+             "The gallery should close with the message viewer")
 print("PASS message windows: rich text roundtrip, explicit Send, busy controls, camera capture controls, preserved draft on close, and shown text read callback")
 let attachment=ChatAttachment(id:UUID().uuidString,mediaType:"image/png",byteCount:68,sha256:String(repeating:"a",count:64),createdAt:now)
 let photo=ChatMessage(id:"photo",pairID:"pair",senderID:"peer",recipientID:"self",clientRequestID:"photo-request",body:RichMessageBody(text:"Photo"),attachment:attachment,createdAt:now)
@@ -188,6 +197,41 @@ inbox.setAttachment(imageURL,for:"photo"); inbox.window.close()
 RunLoop.main.run(until:Date().addingTimeInterval(0.02)); precondition(presented==["one"],"Closing invalidates queued receipt")
 inbox.show(messages:[photo]); inbox.setAttachment(imageURL,for:"photo")
 RunLoop.main.run(until:Date().addingTimeInterval(0.02)); precondition(presented==["one","photo"])
+let galleryMessages = (0..<14).map { index in
+    ChatMessage(id: "gallery-\(index)", pairID: "pair", senderID: "self", recipientID: "peer",
+                clientRequestID: "gallery-request-\(index)", body: RichMessageBody(text: ""),
+                attachment: attachment, createdAt: now.addingTimeInterval(Double(index) * 86_400))
+}
+let galleryViewer = MessageInboxWindow(currentDeviceID: "self")
+galleryViewer.galleryAttachmentURL = { _ in MessageArtwork.testPhotoURL }
+var openedFromGallery: String?
+galleryViewer.onAttachmentNeeded = { openedFromGallery = $0.id }
+galleryViewer.show(messages: galleryMessages)
+let openGallery = descendants(galleryViewer.window.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Gallery" }!
+openGallery.performClick(nil)
+let photoGallery = galleryViewer.galleryWindow!
+let mainCanvas = galleryViewer.window.contentView as! PolaroidCanvas
+mainCanvas.layoutSubtreeIfNeeded()
+let mainButtons = descendants(mainCanvas).compactMap { $0 as? NSButton }
+let previousArrow = mainButtons.first { $0.title == "Previous" }!
+let nextArrow = mainButtons.first { $0.title == "Next" }!
+precondition(abs((previousArrow.frame.midX + nextArrow.frame.midX) / 2 - mainCanvas.controlsRect.midX) < 0.01,
+             "Message navigation arrows should be centered")
+let originalGallery = photoGallery.frame
+let mainOrigin = galleryViewer.window.frame.origin
+galleryViewer.window.setFrameOrigin(NSPoint(x: mainOrigin.x + 20, y: mainOrigin.y))
+precondition(photoGallery.frame == originalGallery, "Moving the viewer should leave the gallery in place")
+let hostedGallery = photoGallery.contentView as! NSHostingView<MessageGallery>
+RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+try snapshot(hostedGallery, name: "polaroid-gallery")
+hostedGallery.rootView.select(galleryMessages[0])
+precondition(openedFromGallery == galleryMessages[0].id && photoGallery.isVisible,
+             "Selecting a thumbnail should update the viewer and leave the gallery open")
+hostedGallery.rootView.close()
+precondition(!photoGallery.isVisible && galleryViewer.window.isVisible,
+             "Closing the gallery should leave the viewer open")
+galleryViewer.window.close()
+print("PASS gallery: selecting a photo keeps the popup open and closing it leaves the viewer open")
 var kept=0
 inbox.onKeep={ kept+=1 }
 precondition(keep.isEnabled && inbox.window.parent==nil)
@@ -237,6 +281,10 @@ let drawing = drawingViews.compactMap { $0 as? PhotoDrawingView }.first!
 let drawingButtons = drawingViews.compactMap { $0 as? NSButton }
 drawingButtons.first { $0.title == "Draw" }!.performClick(nil)
 precondition(drawing.isDrawingEnabled)
+let undoDrawing = drawingButtons.first { $0.title == "Undo" }!
+precondition(!undoDrawing.isHidden && !undoDrawing.isEnabled)
+var savedStrokeCounts: [Int] = []
+drawingComposer.onDraftChanged = { _, _, strokes in savedStrokeCounts.append(strokes.count) }
 let center = drawing.convert(NSPoint(x: drawing.bounds.midX, y: drawing.bounds.midY), to: nil)
 func drawingEvent(_ type: NSEvent.EventType, at point: NSPoint) -> NSEvent {
     NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
@@ -246,7 +294,10 @@ func drawingEvent(_ type: NSEvent.EventType, at point: NSPoint) -> NSEvent {
 drawing.mouseDown(with: drawingEvent(.leftMouseDown, at: center))
 drawing.mouseDragged(with: drawingEvent(.leftMouseDragged, at: NSPoint(x: center.x + 10, y: center.y)))
 drawing.mouseUp(with: drawingEvent(.leftMouseUp, at: center))
-precondition(drawing.strokes.first?.points.count == 2)
+precondition(drawing.strokes.first?.points.count == 2 && undoDrawing.isEnabled)
+undoDrawing.performClick(nil)
+precondition(drawing.strokes.isEmpty && !undoDrawing.isEnabled && savedStrokeCounts.suffix(2) == [1, 0],
+             "Undo should remove the last stroke and save the edited draft")
 let fixture = NSImage(size: NSSize(width: 200, height: 200), flipped: false) { rect in
     NSColor.white.setFill()
     rect.fill()

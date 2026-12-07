@@ -5,9 +5,15 @@ final class PhotoDrawingView: NSView {
     var photo: NSImage? { didSet { needsDisplay = true } }
     var strokes: [PhotoStroke] = [] { didSet { needsDisplay = true } }
     var color = NSColor.systemRed
-    var penSize: CGFloat = 6
+    var penSize: CGFloat = 6 { didSet { if oldValue != penSize { refreshCursor() } } }
     var erases = false
-    var isDrawingEnabled = false
+    var isDrawingEnabled = false {
+        didSet {
+            guard oldValue != isDrawingEnabled else { return }
+            if !isDrawingEnabled { activeStroke = nil; needsDisplay = true }
+            refreshCursor()
+        }
+    }
     var onChange: (() -> Void)?
     private var activeStroke: PhotoStroke?
 
@@ -16,6 +22,35 @@ final class PhotoDrawingView: NSView {
         let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
         return CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
                       width: size.width, height: size.height)
+    }
+
+    func undoStroke() {
+        guard activeStroke == nil, !strokes.isEmpty else { return }
+        strokes.removeLast()
+        onChange?()
+    }
+
+    func refreshCursor() { window?.invalidateCursorRects(for: self) }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        guard isDrawingEnabled, !visibleRect.isEmpty else { return }
+        let diameter = convert(NSSize(width: penSize, height: penSize), to: nil).width
+        let side = ceil(diameter) + 6
+        let size = NSSize(width: side, height: side)
+        let center = NSPoint(x: side / 2, y: side / 2)
+        let image = NSImage(size: size, flipped: false) { _ in
+            let circle = NSBezierPath(ovalIn: NSRect(x: center.x - diameter / 2, y: center.y - diameter / 2,
+                                                      width: diameter, height: diameter))
+            NSColor.black.setStroke()
+            circle.lineWidth = 2.5
+            circle.stroke()
+            NSColor.white.setStroke()
+            circle.lineWidth = 1
+            circle.stroke()
+            return true
+        }
+        addCursorRect(visibleRect, cursor: NSCursor(image: image, hotSpot: center))
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
