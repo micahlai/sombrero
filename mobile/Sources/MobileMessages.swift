@@ -7,25 +7,114 @@ import CoreTransferable
 @MainActor
 final class MobileMessages: ObservableObject {
     let service = MessageService()
+    let widgetFavorites = WidgetFavorites()
     @Published private(set) var connected = false
     @Published private(set) var history: [ChatMessage] = []
-    @Published private(set) var outbox: [OutgoingMessage] = []
     @Published private(set) var unreadCount = 0
     @Published private(set) var status = ""
     @Published private(set) var pendingSend: String?
     @Published private(set) var lastAcknowledged: String?
     @Published var error: String?
     private var draftStore: MessageDraftStore?
+    private let photoAlbum = MessagePhotoAlbum()
+    private var photoSaveTask: Task<Void, Never>?
+    private var connectionTask: Task<Void, Never>?
+    private var active = false
+
+    private static let serverKey = "messageServer"
+    private static let setupKey = "messageSetupCode"
 
     init() {
         service.onChange = { [weak self] in self?.update() }
         update()
     }
 
-    func start() { service.start() }
-    func stop() { service.stop() }
+    func start() {
+        active = true
+        applyConnectionSettings()
+        service.start()
+        savePhotos()
+    }
 
-    func connect(server: String, key: String) async -> Bool {
+    func stop() {
+        active = false
+        service.stop()
+    }
+
+    private func applyConnectionSettings() {
+        let defaults = UserDefaults.standard
+        guard connectionTask == nil,
+              let key = defaults.string(forKey: Self.setupKey),
+              !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let server = defaults.string(forKey: Self.serverKey) ?? service.configuration?.serverURL.absoluteString ?? ""
+        // Settings hands off the credential through preferences. MessageService stores the
+        // validated device credential in Keychain, so clear the temporary input on handoff.
+        defaults.removeObject(forKey: Self.setupKey)
+        connectionTask = Task {
+            await connect(server: server, key: key)
+            connectionTask = nil
+            if !active { service.stop() }
+        }
+    }
+
+    private func savePhotos() {
+        let resave = photoAlbum.resaveRequested
+        guard active, (photoAlbum.isEnabled || resave), photoSaveTask == nil,
+              let configuration = service.configuration else { return }
+        let pending = history.filter { message in
+            guard let attachment = message.attachment else { return false }
+            if resave, !attachment.isVideo { return true }
+            return photoAlbum.isEnabled && photoAlbum.needsSave(attachment.id)
+        }
+        guard !pending.isEmpty else {
+            if resave, service.connectionStatus == "Connected" { photoAlbum.finishResave() }
+            return
+        }
+        photoSaveTask = Task {
+            defer { photoSaveTask = nil }
+            guard await photoAlbum.authorize(), active, service.configuration == configuration else { return }
+            let filenames = Set(pending.compactMap { message -> String? in
+                guard resave, let attachment = message.attachment, !attachment.isVideo else { return nil }
+                return "\(attachment.id).\(attachment.fileExtension)"
+            })
+            let existing = await Task.detached(priority: .utility) { [photoAlbum] in
+                filenames.isEmpty ? [:] : photoAlbum.existingPhotos(named: filenames)
+            }.value
+            var resaved: Set<String> = []
+            for message in pending {
+                guard active, service.configuration == configuration else { return }
+                guard let attachment = message.attachment else { continue }
+                let manual = resave && !attachment.isVideo
+                guard manual ? photoAlbum.resaveRequested : photoAlbum.isEnabled && photoAlbum.needsSave(attachment.id) else { continue }
+                let filename = "\(attachment.id).\(attachment.fileExtension)"
+                if manual, resaved.contains(filename) { continue }
+                do {
+                    if manual, let copy = existing[filename] {
+                        try await photoAlbum.restore(copy, id: attachment.id)
+                    } else {
+                        guard let url = try await service.attachmentURL(for: message),
+                              active, service.configuration == configuration,
+                              !manual || photoAlbum.resaveRequested else { continue }
+                        try await photoAlbum.save(url, id: attachment.id, isVideo: attachment.isVideo,
+                                                  creationDate: message.createdAt, resave: manual)
+                    }
+                    if manual { resaved.insert(filename) }
+                } catch {
+                    // The next sync can try attachments whose Photos transaction failed.
+                    continue
+                }
+            }
+            if resave, active, photoAlbum.resaveRequested, service.configuration == configuration {
+                let currentPhotos = Set(history.compactMap { message -> String? in
+                    guard let attachment = message.attachment, !attachment.isVideo else { return nil }
+                    return "\(attachment.id).\(attachment.fileExtension)"
+                })
+                if currentPhotos.isSubset(of: resaved) { photoAlbum.finishResave() }
+            }
+        }
+    }
+
+    private func connect(server: String, key: String) async {
         do {
             let enteredServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
             let enteredKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -34,10 +123,8 @@ final class MobileMessages: ObservableObject {
                 throw MessageServiceError.invalidConfiguration
             }
             try await service.configure(serverURL: url, token: fields?.setupCode ?? fields?.token ?? enteredKey)
-            return true
         } catch {
-            self.error = error.localizedDescription
-            return false
+            self.error = "Message setup failed. Check the server and re-enter the setup code in Settings. \(error.localizedDescription)"
         }
     }
 
@@ -75,19 +162,14 @@ final class MobileMessages: ObservableObject {
         }
     }
 
-    func discard(_ id: String) {
-        do {
-            try service.discardOutgoing(id: id)
-            if pendingSend == id { pendingSend = nil }
-        } catch { self.error = error.localizedDescription }
-    }
-
     func isSent(_ message: ChatMessage) -> Bool {
         message.senderID == service.configuration?.deviceID
     }
 
     func markRead(_ message: ChatMessage) {
-        do { try service.markRead(message) }
+        guard message.recipientID == service.configuration?.deviceID,
+              let incoming = history.first(where: { $0.id == message.id && $0.readAt == nil }) else { return }
+        do { try service.markRead(incoming) }
         catch { self.error = error.localizedDescription }
     }
 
@@ -96,12 +178,13 @@ final class MobileMessages: ObservableObject {
         history = service.messages
         unreadCount = service.unreadIncomingCount
         status = service.lastError ?? service.connectionStatus
-        outbox = service.outbox
+        try? widgetFavorites.useProfile(service.configuration)
         if let id = pendingSend,
            history.contains(where: { $0.clientRequestID == id && isSent($0) }) {
             pendingSend = nil
             lastAcknowledged = id
         }
+        savePhotos()
     }
 
     private struct ConnectionPaste: Decodable {
@@ -131,82 +214,6 @@ struct ImportedMedia: Transferable {
             .appendingPathComponent(UUID().uuidString).appendingPathExtension(source.pathExtension.lowercased())
         try FileManager.default.copyItem(at: source, to: target)
         return ImportedMedia(url: target)
-    }
-}
-
-struct MessageConnection: View {
-    @ObservedObject var messages: MobileMessages
-    @Environment(\.dismiss) private var dismiss
-    @State private var server = ""
-    @State private var key = ""
-    @State private var connecting = false
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Sombrero server") {
-                    TextField("https://", text: $server)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("Setup code or device key", text: $key)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button(connecting ? "Connecting…" : "Connect") {
-                        connecting = true
-                        Task {
-                            if await messages.connect(server: server, key: key) { dismiss() }
-                            connecting = false
-                        }
-                    }
-                    .disabled(connecting || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                if messages.connected { Text(messages.status) }
-            }
-            .navigationTitle("Message connection")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
-            .onAppear { server = messages.service.configuration?.serverURL.absoluteString ?? "" }
-            .messageError(messages)
-        }
-    }
-}
-
-struct Outbox: View {
-    @ObservedObject var messages: MobileMessages
-    @Environment(\.dismiss) private var dismiss
-    @State private var removing: String?
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if messages.outbox.isEmpty { Text("No queued messages") }
-                ForEach(messages.outbox, id: \.id) { item in
-                    HStack {
-                        Text(item.body.plainText.isEmpty ? "Attachment" : item.body.plainText)
-                            .lineLimit(2)
-                        Spacer()
-                        Button("Remove", role: .destructive) { removing = item.id }
-                            .buttonStyle(.borderless)
-                    }
-                }
-                Text(messages.status)
-                    .foregroundStyle(.secondary)
-            }
-            .navigationTitle("Outbox")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Retry") { Task { await messages.service.refresh() } }.disabled(messages.outbox.isEmpty)
-                }
-            }
-            .confirmationDialog("Remove queued message?", isPresented: Binding(
-                get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
-                    Button("Remove", role: .destructive) { if let removing { messages.discard(removing) }; removing = nil }
-                }
-            .messageError(messages)
-        }
     }
 }
 

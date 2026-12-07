@@ -14,11 +14,18 @@ struct MessageGallery: View {
     private static let ink = Color(red: 0.33, green: 0.23, blue: 0.14)
     private static let paper = artwork("gallery-paper")
     private static let border = artwork("gallery-square")
+    #if os(iOS)
+    private static let star = artwork("gallery-star")
+    #endif
 
     let messages: [ChatMessage]
     let attachmentURL: (ChatMessage) async throws -> URL?
     let select: (ChatMessage) -> Void
     let close: () -> Void
+    #if os(iOS)
+    var favoriteIDs: Set<String> = []
+    var toggleFavorite: ((ChatMessage) -> Void)?
+    #endif
     @State private var page: Int = 0
 
     private var orderedMedia: [ChatMessage] {
@@ -97,19 +104,55 @@ struct MessageGallery: View {
         return start == end ? start : "\(start) – \(end)"
     }
 
+    @ViewBuilder
     private func photo(_ message: ChatMessage, size: CGFloat) -> some View {
         let isVideo = message.attachment?.isVideo == true
-        return Button { select(message) } label: {
-            ZStack {
-                GalleryThumbnail(isVideo: isVideo) { try await attachmentURL(message) }
-                    .padding(size * 0.061)
-                Self.border?.resizable().allowsHitTesting(false)
-            }
-            .frame(width: size, height: size)
-            .contentShape(Rectangle())
+        let label = "\(isVideo ? "Video" : "Photo"), \(message.createdAt.formatted(date: .abbreviated, time: .shortened))"
+        #if os(iOS)
+        if !isVideo, let toggleFavorite {
+            let isStarred = favoriteIDs.contains(message.id)
+            tile(message, size: size, isVideo: false)
+                .overlay(alignment: .topTrailing) {
+                    if isStarred {
+                        Self.star?.resizable().scaledToFit()
+                            .frame(width: size * 0.28, height: size * 0.28)
+                            .padding(size * 0.06)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .gesture(TapGesture(count: 2).onEnded {
+                    select(message)
+                    toggleFavorite(message)
+                }.exclusively(before: TapGesture().onEnded { select(message) }))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
+                .accessibilityValue(isStarred ? "Starred" : "")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { select(message) }
+                .accessibilityAction(named: Text(isStarred ? "Remove from widget" : "Add to widget")) {
+                    toggleFavorite(message)
+                }
+        } else {
+            Button { select(message) } label: { tile(message, size: size, isVideo: isVideo) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(label)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(isVideo ? "Video" : "Photo"), \(message.createdAt.formatted(date: .abbreviated, time: .shortened))")
+        #else
+        Button { select(message) } label: { tile(message, size: size, isVideo: isVideo) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+        #endif
+    }
+
+    private func tile(_ message: ChatMessage, size: CGFloat, isVideo: Bool) -> some View {
+        ZStack {
+            GalleryThumbnail(isVideo: isVideo) { try await attachmentURL(message) }
+                .padding(size * 0.061)
+            Self.border?.resizable().allowsHitTesting(false)
+        }
+        .frame(width: size, height: size)
+        .contentShape(Rectangle())
     }
 
     private func control(_ mark: GalleryMark, label: String, action: @escaping () -> Void) -> some View {

@@ -15,26 +15,31 @@ private struct SombreroHome: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var pet = MobilePet()
     @StateObject private var messages = MobileMessages()
-    @State private var settings = false
-    @State private var outbox = false
 
     var body: some View {
         ZStack(alignment: .top) {
             Color.white.ignoresSafeArea()
-            PetStage(pet: pet, hasUnread: messages.unreadCount > 0, openMessage: open)
-                .ignoresSafeArea()
             switch pet.panel {
             case .compose:
                 Composer(messages: messages, close: pet.closePanel).padding(.top, 46)
             case .inbox:
-                Inbox(messages: messages, close: pet.closePanel).padding(.top, 46)
+                Inbox(messages: messages, favorites: messages.widgetFavorites, close: pet.closePanel)
+                    .padding(.top, 46)
             case .bible, nil:
                 EmptyView()
             }
+            PetStage(pet: pet, hasUnread: messages.unreadCount > 0, openMessage: open)
+                .ignoresSafeArea()
             toolbar
         }
-        .sheet(isPresented: $settings) { MessageConnection(messages: messages) }
-        .sheet(isPresented: $outbox) { Outbox(messages: messages) }
+        .alert("sombrero.", isPresented: Binding(
+            get: { pet.panel == nil && messages.error != nil },
+            set: { if !$0 { messages.error = nil } }
+        )) {
+            Button("OK") { messages.error = nil }
+        } message: {
+            Text(messages.error ?? "")
+        }
         .onChange(of: scenePhase, initial: true) { _, phase in
             switch phase {
             case .active:
@@ -55,13 +60,6 @@ private struct SombreroHome: View {
     private var toolbar: some View {
         HStack(spacing: 8) {
             Spacer()
-            Menu {
-                Button("Message connection") { pet.closeSpeech(); settings = true }
-                Button("Outbox") { pet.closeSpeech(); outbox = true }
-            } label: {
-                Image(systemName: "gearshape").frame(width: 44, height: 44)
-            }
-            .accessibilityLabel("Settings")
             Button(action: pet.toggleSpeech) {
                 Image(systemName: pet.isAway ? "arrow.uturn.backward" : pet.speech.visible ? "ellipsis.bubble.fill" : "ellipsis.bubble")
                     .frame(width: 44, height: 44)
@@ -76,7 +74,11 @@ private struct SombreroHome: View {
     }
 
     private func open(_ panel: MobilePet.Panel) {
-        guard messages.connected else { pet.closeSpeech(); settings = true; return }
+        guard messages.connected else {
+            pet.closeSpeech()
+            messages.error = "To connect messages, enter your server and setup code in Settings → Apps → sombrero."
+            return
+        }
         pet.open(panel)
     }
 }
