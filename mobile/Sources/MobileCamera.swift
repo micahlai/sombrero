@@ -3,6 +3,7 @@ import AVFoundation
 import SwiftUI
 import CoreImage
 import ImageIO
+import UniformTypeIdentifiers
 
 @MainActor
 final class MobileCamera: ObservableObject {
@@ -21,7 +22,7 @@ final class MobileCamera: ObservableObject {
     @Published private(set) var isPreviewing = false
     @Published private(set) var isCapturing = false
     @Published private(set) var frame: CGImage?
-    var onCapture: ((URL) -> Void)?
+    var onCapture: ((URL, CameraFilters) -> Void)?
     var onError: ((String) -> Void)?
 
     private let worker = CameraWorker()
@@ -86,25 +87,9 @@ final class MobileCamera: ObservableObject {
         }
     }
 
-    func stepColor(by offset: Int) {
+    func stepFilter<Filter: CaseIterable & Equatable>(_ keyPath: WritableKeyPath<CameraFilters, Filter>, by offset: Int) {
         var updated = filters
-        updated.color = stepped(updated.color, by: offset)
-        setFilters(updated)
-    }
-
-    func stepDistortion(by offset: Int) {
-        var updated = filters
-        updated.distortion = stepped(updated.distortion, by: offset)
-        setFilters(updated)
-    }
-
-    private func stepped<Filter: CaseIterable & Equatable>(_ selected: Filter, by offset: Int) -> Filter {
-        let options = Array(Filter.allCases)
-        guard let index = options.firstIndex(of: selected) else { return selected }
-        return options[(index + offset + options.count) % options.count]
-    }
-
-    private func setFilters(_ updated: CameraFilters) {
+        updated.step(keyPath, by: offset)
         filters = updated
         worker.setFilters(updated)
     }
@@ -113,7 +98,8 @@ final class MobileCamera: ObservableObject {
         guard isPreviewing, frame != nil, !isCapturing else { return }
         isCapturing = true
         let id = sessionID
-        worker.capture(filters: filters) { [weak self] result in
+        let capturedFilters = filters
+        worker.capture { [weak self] result in
             Task { @MainActor in
                 guard let self, self.sessionID == id else {
                     if case .success(let url) = result { try? FileManager.default.removeItem(at: url) }
@@ -121,7 +107,7 @@ final class MobileCamera: ObservableObject {
                 }
                 self.stop()
                 switch result {
-                case .success(let url): self.onCapture?(url)
+                case .success(let url): self.onCapture?(url, capturedFilters)
                 case .failure(let error): self.onError?(error.localizedDescription)
                 }
             }
@@ -174,8 +160,10 @@ private final class CameraWorker: NSObject, AVCaptureVideoDataOutputSampleBuffer
     private let context = CIContext(options: [.cacheIntermediates: false])
     private var session: AVCaptureSession?
     private var output: AVCapturePhotoOutput?
+    private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var rotationObservation: NSKeyValueObservation?
     private var preview: ((Result<CGImage, Error>) -> Void)?
-    private var capture: (id: Int64, filters: CameraFilters, result: (Result<URL, Error>) -> Void)?
+    private var capture: (id: Int64, result: (Result<URL, Error>) -> Void)?
     private var filters = CameraFilters()
     private var face: CGRect?
     private var lastFrame = 0.0
@@ -202,7 +190,6 @@ private final class CameraWorker: NSObject, AVCaptureVideoDataOutputSampleBuffer
                 session.addOutput(video)
                 for output in [photo as AVCaptureOutput, video] {
                     guard let connection = output.connection(with: .video) else { continue }
-                    if connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
                     if connection.isVideoMirroringSupported {
                         connection.automaticallyAdjustsVideoMirroring = false
                         connection.isVideoMirrored = device.position == .front
@@ -212,6 +199,7 @@ private final class CameraWorker: NSObject, AVCaptureVideoDataOutputSampleBuffer
                 self.session = session
                 self.output = photo
                 self.preview = preview
+                self.configureRotation(for: device, in: session)
                 session.startRunning()
                 guard session.isRunning else { throw CameraError.unavailable }
                 let lenses = Self.lenses(for: device)
@@ -229,6 +217,37 @@ private final class CameraWorker: NSObject, AVCaptureVideoDataOutputSampleBuffer
     }
 
     func stop() { queue.async { self.close() } }
+
+    private func configureRotation(for device: AVCaptureDevice, in session: AVCaptureSession) {
+        let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+        self.rotationCoordinator = coordinator
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) {
+            Self.applyRotation(coordinator.videoRotationAngleRelative(toDeviceOrientation: .portrait), to: session)
+            return
+        }
+        #endif
+        // Use the capture angle for both outputs so the filtered preview and still agree.
+        // A coordinator without a preview layer reports zero for its preview angle.
+        Self.applyRotation(coordinator.videoRotationAngleForHorizonLevelCapture, to: session)
+        rotationObservation = coordinator.observe(\.videoRotationAngleForHorizonLevelCapture, options: [.initial, .new]) {
+            [weak self, weak session] coordinator, _ in
+            guard let self, let session else { return }
+            let angle = coordinator.videoRotationAngleForHorizonLevelCapture
+            self.queue.async {
+                guard self.session === session else { return }
+                Self.applyRotation(angle, to: session)
+            }
+        }
+    }
+
+    private static func applyRotation(_ angle: CGFloat, to session: AVCaptureSession) {
+        for output in session.outputs {
+            guard let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(angle),
+                  connection.videoRotationAngle != angle else { continue }
+            connection.videoRotationAngle = angle
+        }
+    }
 
     func setZoom(_ factor: CGFloat, device: AVCaptureDevice, onError: @escaping (Error) -> Void) {
         queue.async {
@@ -268,6 +287,8 @@ private final class CameraWorker: NSObject, AVCaptureVideoDataOutputSampleBuffer
     }
 
     private func close() {
+        rotationObservation = nil
+        rotationCoordinator = nil
         session?.stopRunning()
         session = nil
         output = nil
@@ -288,14 +309,14 @@ private final class CameraWorker: NSObject, AVCaptureVideoDataOutputSampleBuffer
         }
     }
 
-    func capture(filters: CameraFilters, completion: @escaping (Result<URL, Error>) -> Void) {
+    func capture(completion: @escaping (Result<URL, Error>) -> Void) {
         queue.async {
             guard let output = self.output, self.session?.isRunning == true else {
                 completion(.failure(CameraError.unavailable))
                 return
             }
             let settings = AVCapturePhotoSettings()
-            self.capture = (settings.uniqueID, filters, completion)
+            self.capture = (settings.uniqueID, completion)
             output.capturePhoto(with: settings, delegate: self)
         }
     }
@@ -321,21 +342,8 @@ private final class CameraWorker: NSObject, AVCaptureVideoDataOutputSampleBuffer
             self.capture = nil
             do {
                 if let error { throw error }
-                guard let data = photo.fileDataRepresentation(),
-                      let full = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
-                    throw CameraError.photo
-                }
-                let scale = min(1, 2400 / max(full.extent.width, full.extent.height))
-                let image = full.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-                let face = capture.filters.distortion.tracksFace ? CameraDistortionFilter.detectFace(in: image) : nil
-                let result = capture.filters.apply(to: image, face: face)
-                guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-                      let jpeg = self.context.jpegRepresentation(of: result, colorSpace: colorSpace,
-                                                                 options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.9])
-                else { throw CameraError.photo }
-                let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("jpg")
-                try jpeg.write(to: file, options: .atomic)
-                capture.result(.success(file))
+                guard let data = photo.fileDataRepresentation() else { throw CameraError.photo }
+                capture.result(.success(try CapturedPhotoRenderer.saveOriginal(data)))
             } catch { capture.result(.failure(error)) }
         }
     }
@@ -350,13 +358,60 @@ private final class CameraWorker: NSObject, AVCaptureVideoDataOutputSampleBuffer
     }
 }
 
+enum CapturedPhotoRenderer {
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
+    static func saveOriginal(_ data: Data) throws -> URL {
+        let jpeg = NSMutableData()
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let original = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 2400
+              ] as CFDictionary),
+              let destination = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil)
+        else { throw CameraError.photo }
+        CGImageDestinationAddImage(destination, original, [kCGImageDestinationLossyCompressionQuality: 0.92] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { throw CameraError.photo }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("jpg")
+        try (jpeg as Data).write(to: file, options: .atomic)
+        return file
+    }
+
+    static func render(_ source: URL, filters: CameraFilters, preview: Bool = false) async throws -> CGImage {
+        let task = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            guard let original = CIImage(contentsOf: source, options: [.applyOrientationProperty: true]) else {
+                throw CameraError.filter
+            }
+            let face = filters.distortion.tracksFace ? CameraDistortionFilter.detectFace(in: original) : nil
+            try Task.checkCancellation()
+            let filtered = filters.apply(to: original, face: face)
+            let image = preview ? resized(filtered, to: 960) : filtered
+            guard let rendered = context.createCGImage(image, from: image.extent) else { throw CameraError.filter }
+            return rendered
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private static func resized(_ image: CIImage, to limit: CGFloat) -> CIImage {
+        let scale = min(1, limit / max(image.extent.width, image.extent.height))
+        return image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+    }
+}
+
 private enum CameraError: LocalizedError {
-    case unavailable, photo
+    case unavailable, photo, filter
 
     var errorDescription: String? {
         switch self {
         case .unavailable: "The camera could not start."
         case .photo: "Sombrero could not capture the photo."
+        case .filter: "Sombrero could not apply the photo filters."
         }
     }
 }

@@ -137,10 +137,10 @@ final class MobileMessages: ObservableObject {
     }
 
     @discardableResult
-    func saveDraft(body: RichMessageBody, attachment: URL?, strokes: [PhotoStroke]) -> Bool {
+    func saveDraft(body: RichMessageBody, attachment: URL?, strokes: [PhotoStroke], photoFilters: CameraFilters?) -> Bool {
         guard pendingSend == nil else { return false }
         do {
-            try draftStore?.save(body: body, attachment: attachment, strokes: strokes)
+            try draftStore?.save(body: body, attachment: attachment, strokes: strokes, photoFilters: photoFilters)
             return true
         } catch {
             self.error = error.localizedDescription

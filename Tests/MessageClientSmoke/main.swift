@@ -183,12 +183,26 @@ private struct MessageClientSmoke {
         try drafts.save(body:RichMessageBody(text:"Still editing"),attachment:source,strokes:[stroke])
         let restored=try drafts.load()!
         precondition(restored.body.plainText == "Still editing" && FileManager.default.fileExists(atPath:restored.attachment!.path))
-        precondition(restored.strokes == [stroke])
+        precondition(restored.strokes == [stroke] && restored.photoFilters == nil)
+        var filters = CameraFilters()
+        filters.step(\.color, by: 1)
+        filters.step(\.distortion, by: -1)
+        precondition(filters.color == .sepia && filters.distortion == .squashedFace)
+        try drafts.save(body:restored.body,attachment:restored.attachment,strokes:restored.strokes,photoFilters:filters)
+        let edited=try drafts.load()!
+        let originalBytes=try Data(contentsOf: edited.attachment!)
+        precondition(edited.photoFilters == filters && edited.strokes == [stroke] && originalBytes == server.image)
+        filters.step(\.color, by: -1)
+        filters.step(\.distortion, by: 1)
+        precondition(filters.isEmpty)
+        try drafts.save(body:edited.body,attachment:edited.attachment,strokes:edited.strokes,photoFilters:filters)
+        let unfiltered=try drafts.load()!
+        precondition(unfiltered.photoFilters == filters && unfiltered.attachment == edited.attachment)
         let other=MessageDraftStore(profile:"pair-two",directory:root.appendingPathComponent("drafts"))
         let otherDraft=try other.load(); precondition(otherDraft == nil)
         drafts.clear(); let clearedDraft=try drafts.load(); precondition(clearedDraft == nil)
         precondition(!FileManager.default.fileExists(atPath:restored.attachment!.path))
-        print("PASS drafts: private staged attachments survive original-file removal and profiles cannot share unsent drafts")
+        print("PASS drafts: private attachments and editable filters survive reopening without changing original image bytes")
 
         let app=NSApplication.shared; app.setActivationPolicy(.prohibited)
         let composer=MessageComposerWindow()

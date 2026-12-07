@@ -1,18 +1,24 @@
 import CoreImage
 import Vision
 
-struct CameraFilters: Equatable {
+struct CameraFilters: Equatable, Codable, Sendable {
     var color: CameraColorFilter = .none
     var distortion: CameraDistortionFilter = .none
 
     var isEmpty: Bool { color == .none && distortion == .none }
+
+    mutating func step<Filter: CaseIterable & Equatable>(_ keyPath: WritableKeyPath<Self, Filter>, by offset: Int) {
+        let options = Array(Filter.allCases)
+        guard let index = options.firstIndex(of: self[keyPath: keyPath]) else { return }
+        self[keyPath: keyPath] = options[(index + offset % options.count + options.count) % options.count]
+    }
 
     func apply(to image: CIImage, face: CGRect? = nil) -> CIImage {
         color.apply(to: distortion.apply(to: image, face: face))
     }
 }
 
-enum CameraColorFilter: String, CaseIterable {
+enum CameraColorFilter: String, CaseIterable, Codable, Sendable {
     case none = "None"
     case sepia = "Sepia"
     case blackAndWhite = "Black & White"
@@ -97,7 +103,7 @@ enum CameraColorFilter: String, CaseIterable {
     }
 }
 
-enum CameraDistortionFilter: String, CaseIterable {
+enum CameraDistortionFilter: String, CaseIterable, Codable, Sendable {
     case none = "None"
     case bulge = "Bulge"
     case dent = "Dent"

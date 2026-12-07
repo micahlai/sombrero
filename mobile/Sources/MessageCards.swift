@@ -167,6 +167,10 @@ struct Composer: View {
     @StateObject private var editor = CaptionEditor()
     @StateObject private var camera = MobileCamera()
     @State private var attachment: URL?
+    @State private var photoFilters: CameraFilters?
+    @State private var filteredPreview: UIImage?
+    @State private var preparingSend = false
+    @State private var sendTask: Task<Void, Never>?
     @State private var strokes: [PhotoStroke] = []
     @State private var pickingFile = false
     @State private var pickingLibrary = false
@@ -196,12 +200,13 @@ struct Composer: View {
             )
             paper.put(caption(scale: paper.scale), in: paper.writing, alignment: .topLeading)
             paper.put(controls(scale: paper.scale), in: paper.controls, alignment: .leading)
-            if camera.isPreviewing {
+            if camera.isPreviewing || photoFilters != nil {
                 paper.put(filters(scale: paper.scale), in: paper.filters)
             }
             paper.put(footer(paper), in: paper.footer, alignment: .leading)
-            if messages.pendingSend != nil {
-                paper.put(paper.label(messages.status, size: 11), in: paper.status, alignment: .leading)
+            if busy {
+                paper.put(paper.label(preparingSend ? "Preparing photo…" : messages.status, size: 11),
+                          in: paper.status, alignment: .leading)
             }
         }
         .background {
@@ -225,19 +230,22 @@ struct Composer: View {
                 accept(item.url)
             } catch is CancellationError {} catch { messages.error = error.localizedDescription }
         }
+        .task(id: previewRequest) { await updatePhotoPreview() }
         .onAppear {
             guard !loaded else { return }
             if let draft = messages.loadDraft() {
                 editor.text = draft.body.mobileAttributedText
                 attachment = draft.attachment
+                photoFilters = draft.photoFilters
                 strokes = draft.strokes
             }
             loaded = true
-            camera.onCapture = accept
+            camera.onCapture = { url, filters in accept(url, filters: filters) }
             camera.onError = { messages.error = $0 }
             if attachment == nil, messages.pendingSend == nil { camera.start() }
         }
         .onDisappear {
+            sendTask?.cancel()
             camera.stop()
             let saved = !loaded || saveDraft()
             for url in capturedTemporaries where saved || url != attachment {
@@ -249,7 +257,7 @@ struct Composer: View {
         .messageError(messages)
     }
 
-    private var busy: Bool { messages.pendingSend != nil }
+    private var busy: Bool { preparingSend || messages.pendingSend != nil }
     private var canCapture: Bool { camera.isPreviewing && camera.frame != nil && !camera.isCapturing && !busy }
 
     private func capturePhoto() {
@@ -346,13 +354,48 @@ struct Composer: View {
     }
 
     private func filters(scale: CGFloat) -> some View {
-        HStack(spacing: 10 * scale) {
-            FilterArrows(category: "Color", title: camera.filters.color.rawValue, scale: scale, step: camera.stepColor)
-            FilterArrows(category: "Distortion", title: camera.filters.distortion.rawValue, scale: scale, step: camera.stepDistortion)
+        let selected = camera.isPreviewing ? camera.filters : (photoFilters ?? CameraFilters())
+        return HStack(spacing: 10 * scale) {
+            FilterArrows(category: "Color", title: selected.color.rawValue, scale: scale) { stepFilter(\.color, by: $0) }
+            FilterArrows(category: "Distortion", title: selected.distortion.rawValue, scale: scale) { stepFilter(\.distortion, by: $0) }
         }
         .frame(maxWidth: 348 * scale)
         .frame(maxWidth: .infinity, alignment: .center)
         .disabled(busy || camera.isCapturing)
+    }
+
+    private func stepFilter<Filter: CaseIterable & Equatable>(_ keyPath: WritableKeyPath<CameraFilters, Filter>, by offset: Int) {
+        if camera.isPreviewing {
+            camera.stepFilter(keyPath, by: offset)
+        } else if var updated = photoFilters {
+            updated.step(keyPath, by: offset)
+            photoFilters = updated
+            if updated.isEmpty { filteredPreview = nil }
+            saveDraft()
+        }
+    }
+
+    private struct PhotoPreviewRequest: Equatable {
+        let source: URL
+        let filters: CameraFilters
+    }
+
+    private var previewRequest: PhotoPreviewRequest? {
+        guard let attachment, let photoFilters, !photoFilters.isEmpty else { return nil }
+        return PhotoPreviewRequest(source: attachment, filters: photoFilters)
+    }
+
+    private func updatePhotoPreview() async {
+        guard let request = previewRequest else { return }
+        do {
+            let image = try await CapturedPhotoRenderer.render(request.source, filters: request.filters, preview: true)
+            try Task.checkCancellation()
+            filteredPreview = UIImage(cgImage: image)
+        } catch is CancellationError {} catch {
+            guard !Task.isCancelled else { return }
+            filteredPreview = nil
+            messages.error = error.localizedDescription
+        }
     }
 
     private func caption(scale: CGFloat) -> some View {
@@ -385,11 +428,11 @@ struct Composer: View {
             .frame(width: 71 * scale)
             .disabled(busy)
             Spacer(minLength: 0)
-            PaperButton(title: busy ? "Retry" : "Send", scale: scale, filled: true) {
-                if busy { Task { await messages.service.refresh() } } else { send() }
+            PaperButton(title: messages.pendingSend != nil ? "Retry" : "Send", scale: scale, filled: true) {
+                if messages.pendingSend != nil { Task { await messages.service.refresh() } } else { send() }
             }
             .frame(width: 64 * scale)
-            .disabled(!busy && (camera.isPreviewing || !hasDraft))
+            .disabled(preparingSend || (messages.pendingSend == nil && (camera.isPreviewing || !hasDraft)))
         }
     }
 
@@ -404,7 +447,7 @@ struct Composer: View {
         } else if camera.isPreviewing {
             PaperMediaLabel(title: "Camera preview", scale: scale)
         } else if let attachment {
-            if let image = UIImage(contentsOfFile: attachment.path) {
+            if let image = filteredPreview ?? UIImage(contentsOfFile: attachment.path) {
                 DrawnPhoto(image: image, strokes: $strokes, isDrawing: drawing && !busy, erases: erasing,
                            color: UIColor(ink), width: width * scale)
             } else {
@@ -415,14 +458,16 @@ struct Composer: View {
         }
     }
 
-    private func accept(_ url: URL) {
+    private func accept(_ url: URL, filters: CameraFilters? = nil) {
         capturedTemporaries.insert(url)
-        setAttachment(url)
+        setAttachment(url, filters: filters)
     }
 
-    private func setAttachment(_ url: URL?) {
+    private func setAttachment(_ url: URL?, filters: CameraFilters? = nil) {
         camera.stop()
         attachment = url
+        photoFilters = filters
+        filteredPreview = nil
         strokes = []
         drawing = false
         saveDraft()
@@ -431,21 +476,40 @@ struct Composer: View {
     @discardableResult
     private func saveDraft() -> Bool {
         guard loaded else { return true }
-        return messages.saveDraft(body: RichMessageBody(mobileText: editor.text), attachment: attachment, strokes: strokes)
+        return messages.saveDraft(body: RichMessageBody(mobileText: editor.text), attachment: attachment,
+                                  strokes: strokes, photoFilters: photoFilters)
     }
 
     private func send() {
-        do {
-            let drawn = try attachment.flatMap { url -> URL? in
-                guard !strokes.isEmpty, let image = UIImage(contentsOfFile: url.path) else { return nil }
-                return try DrawnPhoto.flatten(image, strokes: strokes)
+        guard !busy else { return }
+        let body = RichMessageBody(mobileText: editor.text)
+        let source = attachment
+        let filters = photoFilters
+        let drawing = strokes
+        preparingSend = true
+        sendTask = Task {
+            defer { preparingSend = false }
+            do {
+                var rendered: URL?
+                defer { if let rendered { try? FileManager.default.removeItem(at: rendered) } }
+                if let source {
+                    if let filters, !filters.isEmpty {
+                        let image = try await CapturedPhotoRenderer.render(source, filters: filters)
+                        try Task.checkCancellation()
+                        rendered = try DrawnPhoto.flatten(UIImage(cgImage: image), strokes: drawing)
+                    } else if !drawing.isEmpty, let image = UIImage(contentsOfFile: source.path) {
+                        rendered = try DrawnPhoto.flatten(image, strokes: drawing)
+                    }
+                }
+                try Task.checkCancellation()
+                if messages.send(body: body, attachment: rendered ?? source) {
+                    loaded = false
+                    editor.endEditing()
+                }
+            } catch is CancellationError {} catch {
+                if !Task.isCancelled { messages.error = error.localizedDescription }
             }
-            defer { if let drawn { try? FileManager.default.removeItem(at: drawn) } }
-            if messages.send(body: RichMessageBody(mobileText: editor.text), attachment: drawn ?? attachment) {
-                loaded = false
-                editor.endEditing()
-            }
-        } catch { messages.error = error.localizedDescription }
+        }
     }
 }
 
