@@ -87,7 +87,9 @@ final class MobileMessages: ObservableObject {
     }
 
     func markRead(_ message: ChatMessage) {
-        do { try service.markRead(message) }
+        guard message.recipientID == service.configuration?.deviceID,
+              let incoming = history.first(where: { $0.id == message.id && $0.readAt == nil }) else { return }
+        do { try service.markRead(incoming) }
         catch { self.error = error.localizedDescription }
     }
 
