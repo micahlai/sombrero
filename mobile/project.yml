@@ -21,6 +21,7 @@ targets:
     platform: iOS
     sources:
       - Sources
+      - Assets.xcassets
       - ../Sources/DesktopPet/CameraFilter.swift
       - ../Sources/DesktopPet/DailyBibleStore.swift
       - ../Sources/DesktopPet/MessageCredentials.swift
@@ -54,10 +55,11 @@ targets:
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: Sombrero
+        CFBundleDisplayName: "sombrero."
         LSRequiresIPhoneOS: true
         NSCameraUsageDescription: Take a photo when you choose Camera in a Sombrero message.
         ITSAppUsesNonExemptEncryption: false

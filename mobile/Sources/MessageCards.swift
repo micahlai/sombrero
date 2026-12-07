@@ -406,21 +406,3 @@ private struct ReceivedMessage: View {
         }
     }
 }
-
-struct BiblePanel: View {
-    let verse: BibleVerse?
-    var close: () -> Void
-
-    var body: some View {
-        MessageCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text(verse?.reference ?? "Today’s passage").font(CardStyle.swiftFont(20))
-                    Spacer()
-                    Button("Close", action: close)
-                }
-                if let verse { Text(verse.text).font(CardStyle.swiftFont(19)).textSelection(.enabled) }
-            }
-        }
-    }
-}
