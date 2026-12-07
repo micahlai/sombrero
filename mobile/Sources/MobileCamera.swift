@@ -6,10 +6,8 @@ import ImageIO
 
 @MainActor
 final class MobileCamera: ObservableObject {
-    @Published var filters = CameraFilters() {
-        didSet { worker.setFilters(filters) }
-    }
-    @Published var selection = ""
+    @Published private(set) var filters = CameraFilters()
+    @Published private(set) var selection = ""
     @Published private(set) var devices: [AVCaptureDevice] = []
     @Published private(set) var isPreviewing = false
     @Published private(set) var isCapturing = false
@@ -46,9 +44,34 @@ final class MobileCamera: ObservableObject {
         }
     }
 
-    func switchCamera() {
-        guard isPreviewing, !isCapturing, let device = devices.first(where: { $0.uniqueID == selection }) else { return }
+    func selectCamera(_ id: String) {
+        guard id != selection, isPreviewing, !isCapturing,
+              let device = devices.first(where: { $0.uniqueID == id }) else { return }
+        selection = id
         open(device)
+    }
+
+    func stepColor(by offset: Int) {
+        var updated = filters
+        updated.color = stepped(updated.color, by: offset)
+        setFilters(updated)
+    }
+
+    func stepDistortion(by offset: Int) {
+        var updated = filters
+        updated.distortion = stepped(updated.distortion, by: offset)
+        setFilters(updated)
+    }
+
+    private func stepped<Filter: CaseIterable & Equatable>(_ selected: Filter, by offset: Int) -> Filter {
+        let options = Array(Filter.allCases)
+        guard let index = options.firstIndex(of: selected) else { return selected }
+        return options[(index + offset + options.count) % options.count]
+    }
+
+    private func setFilters(_ updated: CameraFilters) {
+        filters = updated
+        worker.setFilters(updated)
     }
 
     func capture() {

@@ -136,7 +136,7 @@ final class MobilePet: ObservableObject {
     var isEntering: Bool { pose.state == .peek || pose.state == .windowPeek }
 
     func move(to normalizedOrigin: CGPoint) {
-        guard !isEntering, !isAway, panel == nil else { return }
+        guard !isEntering, !isAway else { return }
         draggedOrigin = normalizedOrigin
     }
 
@@ -262,7 +262,7 @@ struct PetStage: View {
                 .accessibilityHidden(true)
                 .allowsHitTesting(false)
 
-                if pet.panel == nil, !pet.isEntering, !pet.isAway {
+                if !pet.isEntering, !pet.isAway {
                     Color.clear
                         .frame(width: max(44, paint.width), height: max(44, paint.height))
                         .contentShape(Rectangle())
@@ -274,7 +274,7 @@ struct PetStage: View {
                         .accessibilityHint("Tap to pet. Drag to move.")
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction { pet.pet() }
-                    if hasUnread, !pet.speech.visible, pet.notificationImage != nil {
+                    if pet.panel == nil, hasUnread, !pet.speech.visible, pet.notificationImage != nil {
                         Button { openMessage(.inbox) } label: {
                             TimelineView(.animation(minimumInterval: 1.0 / 6)) { context in
                                 let index = Int(context.date.timeIntervalSinceReferenceDate * 6)

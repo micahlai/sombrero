@@ -17,21 +17,31 @@ private struct SombreroHome: View {
     @StateObject private var messages = MobileMessages()
     @State private var settings = false
     @State private var outbox = false
+    @State private var keptMessage: ChatMessage?
 
     var body: some View {
         ZStack(alignment: .top) {
             Color.white.ignoresSafeArea()
-            PetStage(pet: pet, hasUnread: messages.unreadCount > 0, openMessage: open)
-                .ignoresSafeArea()
             switch pet.panel {
             case .compose:
                 Composer(messages: messages, close: pet.closePanel).padding(.top, 46)
             case .inbox:
-                Inbox(messages: messages, close: pet.closePanel).padding(.top, 46)
+                Inbox(messages: messages, close: pet.closePanel) { message in
+                    keptMessage = message
+                    pet.closePanel()
+                }
+                .padding(.top, 46)
             case .bible, nil:
-                EmptyView()
+                if let keptMessage {
+                    let current = messages.history.first { $0.id == keptMessage.id } ?? keptMessage
+                    ReceivedMessage(messages: messages, message: current, close: { self.keptMessage = nil })
+                        .id(current.id)
+                        .padding(.top, 46)
+                }
             }
             toolbar
+            PetStage(pet: pet, hasUnread: messages.unreadCount > 0, openMessage: open)
+                .ignoresSafeArea()
         }
         .sheet(isPresented: $settings) { MessageConnection(messages: messages) }
         .sheet(isPresented: $outbox) { Outbox(messages: messages) }

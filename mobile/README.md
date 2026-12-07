@@ -32,6 +32,8 @@ The server's account labels determine the sender names. If an older deployment s
 
 Messages and read receipts belong to the conversation. Micah's iPhone and Mac share the Micah sender name, and Angela's devices share the Angela sender name. Install the updated Mac client to display these names on outgoing cards as well.
 
+**Send message** starts the camera for a draft without an attachment. Use the arrow controls below the preview to combine a color filter and a distortion filter. Tap **Stop** to send a text-only note. The duck stays in front of both Polaroid cards and can be dragged while either card is open.
+
 ## Device validation
 
 - Confirm the side and bottom entrances on separate foreground sessions, followed by standing and sitting in place. Drag the duck between edges, then open and close the speech bubble from the top button.
