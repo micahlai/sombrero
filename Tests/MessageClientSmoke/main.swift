@@ -28,6 +28,7 @@ private final class TestServer {
     var offline=false, loseNextSend=false, corruptDownload=false
     var messages: [ChatMessage]=[], changes: [MessageChange]=[]
     var uploadIDs: [String]=[], sendIDs: [String]=[], downloads=0, readRequests=0
+    var uploads: [String: ChatAttachment] = [:]
     var enrollmentRedeems=0
     let lock=NSRecursiveLock()
     func respond(_ request: URLRequest) throws -> (Int,Data) {
@@ -44,10 +45,15 @@ private final class TestServer {
         let path=request.url!.path
         if path == "/v1/me" { return (200,try MessagingJSON.encoder().encode(identity)) }
         if path == "/v1/attachments", request.httpMethod == "POST" {
-            precondition(request.value(forHTTPHeaderField:"Content-Type") == "image/png")
+            let type = request.value(forHTTPHeaderField:"Content-Type")!
+            precondition(["image/png", "image/jpeg"].contains(type))
             let id=request.value(forHTTPHeaderField:"X-Client-Upload-ID")!
             precondition(UUID(uuidString:id) != nil); uploadIDs.append(id)
-            return (200,try MessagingJSON.encoder().encode(attachment))
+            let descriptor = type == "image/png" ? attachment :
+                ChatAttachment(id: UUID().uuidString.lowercased(), mediaType: type, byteCount: 128,
+                               sha256: MessageStore.digest(image), createdAt: Date())
+            uploads[descriptor.id] = descriptor
+            return (200,try MessagingJSON.encoder().encode(descriptor))
         }
         if path == "/v1/messages", request.httpMethod == "POST" {
             struct Send: Decodable { let clientRequestID: String; let body: RichMessageBody; let attachmentID: String? }
@@ -59,13 +65,15 @@ private final class TestServer {
                 while stream.hasBytesAvailable { let n=stream.read(&buffer,maxLength:buffer.count); if n<=0 { break }; result.append(buffer,count:n) }
                 bytes=result
             } else { preconditionFailure("Send requires a JSON body") }
+            let fields = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
+            precondition(Set(fields.keys).isSubset(of: ["clientRequestID", "body", "attachmentID"]))
             let sent=try MessagingJSON.decoder().decode(Send.self,from:bytes)
             sendIDs.append(sent.clientRequestID)
             let message: ChatMessage
             if let prior=messages.first(where:{ $0.clientRequestID == sent.clientRequestID }) { message=prior }
             else {
                 message=ChatMessage(id:UUID().uuidString.lowercased(),pairID:identity.pairID,senderID:identity.deviceID,recipientID:identity.peerID,
-                    clientRequestID:sent.clientRequestID,body:sent.body,attachment:sent.attachmentID == nil ? nil : attachment,createdAt:Date())
+                    clientRequestID:sent.clientRequestID,body:sent.body,attachment:sent.attachmentID.flatMap { uploads[$0] },createdAt:Date())
                 messages.append(message); append(message,type:"message")
             }
             if loseNextSend { loseNextSend=false; throw URLError(.networkConnectionLost) }
@@ -187,11 +195,12 @@ private struct MessageClientSmoke {
         var filters = CameraFilters()
         filters.step(\.color, by: 1)
         filters.step(\.distortion, by: -1)
-        precondition(filters.color == .sepia && filters.distortion == .squashedFace)
+        precondition(filters.color == .sepia && filters.distortion == .custom)
         try drafts.save(body:restored.body,attachment:restored.attachment,strokes:restored.strokes,photoFilters:filters)
         let edited=try drafts.load()!
         let originalBytes=try Data(contentsOf: edited.attachment!)
         precondition(edited.photoFilters == filters && edited.strokes == [stroke] && originalBytes == server.image)
+        precondition(edited.photoRecipe == nil, "Legacy filter metadata alone does not prove an unfiltered source")
         filters.step(\.color, by: -1)
         filters.step(\.distortion, by: 1)
         precondition(filters.isEmpty)
@@ -242,5 +251,58 @@ private struct MessageClientSmoke {
         precondition(sentRoutines==1,"An old send must not start 6c for a new draft")
         composer.window.close()
         print("PASS composer: closes immediately on send acknowledgment, stays open offline, prevents duplicate sends, and late acknowledgments cannot close new drafts")
+
+        prepare("Filter only")
+        let photo = NSImage(size: NSSize(width: 64, height: 48), flipped: false) { rect in
+            NSColor(srgbRed: 0.95, green: 0.24, blue: 0.12, alpha: 1).setFill()
+            rect.fill()
+            return true
+        }
+        let originalURL = root.appendingPathComponent("original.png")
+        let original = NSBitmapImageRep(data: photo.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+        try original.write(to: originalURL)
+        precondition(composer.setCapturedPhoto(originalURL))
+        let nextColor = buttons(composer.window.contentView!).first { $0.title == "Next color filter" }!
+        nextColor.performClick(nil); nextColor.performClick(nil)
+        composer.window.close()
+        let profile = String(data: try JSONEncoder().encode([configuration.serverURL.absoluteString,
+            configuration.pairID, configuration.deviceID]), encoding: .utf8)!
+        let composerDrafts = MessageDraftStore(profile: profile, directory: root.appendingPathComponent("composer-drafts"))
+        let savedCamera = try composerDrafts.load()!
+        precondition(savedCamera.photoRecipe?.filters.color == .blackAndWhite && savedCamera.photoRecipe?.ink.isEmpty == true)
+        let retainedOriginal = try Data(contentsOf: savedCamera.attachment!)
+        precondition(retainedOriginal == original)
+        coordinator.showComposer(); coordinator.didEnter(.cameraIdle)
+        precondition(composer.window.isVisible && send.isEnabled)
+
+        let outbox = try store.outboxURL(name: "\(UUID().uuidString).jpg", configuration: configuration)
+            .deletingLastPathComponent()
+        let displaced = outbox.deletingLastPathComponent().appendingPathComponent("fixture-outbox-backup")
+        if FileManager.default.fileExists(atPath: outbox.path) { try FileManager.default.moveItem(at: outbox, to: displaced) }
+        try Data("Blocked directory".utf8).write(to: outbox)
+        send.performClick(nil)
+        let recovered = try composerDrafts.load()
+        precondition(send.isEnabled && reloaded.outbox.isEmpty && recovered?.photoRecipe == savedCamera.photoRecipe)
+        precondition(FileManager.default.fileExists(atPath: savedCamera.attachment!.path))
+        try FileManager.default.removeItem(at: outbox)
+        if FileManager.default.fileExists(atPath: displaced.path) { try FileManager.default.moveItem(at: displaced, to: outbox) }
+
+        server.offline = true
+        send.performClick(nil)
+        let pendingPhoto = reloaded.outbox.first!
+        let outgoingPhoto = try store.outboxURL(name: pendingPhoto.localAttachmentName!, configuration: configuration)
+        let outgoing = NSBitmapImageRep(data: try Data(contentsOf: outgoingPhoto))!
+        let gray = outgoing.colorAt(x: 20, y: 20)!.usingColorSpace(.sRGB)!
+        let clearedPhotoDraft = try composerDrafts.load()
+        precondition(clearedPhotoDraft == nil && pendingPhoto.mediaType == "image/jpeg")
+        precondition(outgoing.pixelsWide == 64 && outgoing.pixelsHigh == 48)
+        precondition(abs(gray.redComponent - gray.greenComponent) < 0.02)
+        composer.window.close()
+        server.offline = false
+        await reloaded.refresh()
+        precondition(reloaded.outbox.isEmpty && server.uploadIDs.last == pendingPhoto.id)
+        precondition(server.messages.first { $0.clientRequestID == pendingPhoto.id }?.attachment?.mediaType == "image/jpeg")
+        print("PASS camera draft restores its recipe, preserves edits on enqueue failure, and retries filter-only baked media after close")
+
     }
 }

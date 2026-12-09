@@ -88,22 +88,30 @@ final class MessageCoordinator {
             guard let self else { return }
             do {
                 let body=MessageRichText.body(from:attributed)
-                var staged = attachment
-                if !self.composer.hasPhotoDrawing {
-                    try self.drafts?.save(body:body,attachment:attachment)
-                    staged = try self.drafts?.load()?.attachment ?? attachment
-                }
-                self.composerSendID = try self.service.enqueue(body:body,attachment:staged)
+                self.composerSendID = try self.service.enqueue(body:body,attachment:attachment)
                 self.drafts?.clear(); self.applyingDraft = true
                 self.composer.resetAfterSend(); self.applyingDraft = false
                 self.stopCamera()
                 self.composer.setStatus("Sending…",isBusy:true)
             } catch { self.composer.setStatus(error.localizedDescription,isBusy:false) }
         }
-        composer.onDraftChanged = { [weak self] attributed, attachment, strokes in
+        composer.onDraftChanged = { [weak self] attributed, attachment, strokes, recipe in
             guard let self, !self.applyingDraft else { return }
-            do { try self.drafts?.save(body:MessageRichText.body(from:attributed),attachment:attachment,strokes:strokes) }
+            let body = MessageRichText.body(from: attributed)
+            if attachment == nil, body.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.drafts?.clear()
+                return
+            }
+            do { try self.drafts?.save(body:body,attachment:attachment,strokes:recipe == nil ? strokes : [],photoRecipe:recipe) }
             catch { self.composer.setStatus("Could not save the draft: \(error.localizedDescription)",isBusy:false) }
+        }
+        composer.onReplaceDraft = { [weak self] url, recipe in
+            guard let self, let drafts = self.drafts else { return url }
+            guard let retained = try drafts.save(body: MessageRichText.body(from: self.composer.draftText),
+                                                  attachment: url, photoRecipe: recipe) else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            return retained
         }
         composer.onClose = { [weak self] in
             guard let self else { return }
@@ -114,12 +122,15 @@ final class MessageCoordinator {
         }
         composer.onCamera = { [weak self] in self?.startCamera() }
         composer.onCapture = { [weak self] in self?.camera.capture() }
-        composer.onCameraFiltersChanged = { [weak self] filters in self?.camera.filters = filters }
+        composer.onCameraFiltersChanged = { [weak self] filters in self?.camera.updateFilters(filters) }
         composer.onCameraDeviceSelected = { [weak self] id in self?.startCamera(deviceID:id) }
         composer.onStopCamera = { [weak self] in self?.stopCamera() }
-        camera.onPhoto = { [weak self] url in
+        camera.onPhoto = { [weak self] url, aspect in
             guard let self else { return }
-            self.composer.setAttachment(url)
+            let retained = self.composer.setCapturedPhoto(url, aspect: aspect)
+            if !retained || self.composer.draftAttachmentURL != url {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
         camera.onError = { [weak self] message in self?.composer.setStatus(message,isBusy:false) }
         camera.onStateChanged = { [weak self] in
@@ -144,7 +155,7 @@ final class MessageCoordinator {
         do {
             if let draft=try drafts?.load() {
                 applyingDraft=true
-                composer.setDraft(text:MessageRichText.attributed(from:draft.body),attachmentURL:draft.attachment,strokes:draft.strokes)
+                composer.setDraft(text:MessageRichText.attributed(from:draft.body),attachmentURL:draft.attachment,strokes:draft.strokes,photoRecipe:draft.photoRecipe)
                 applyingDraft=false
             }
         } catch { composer.setStatus("Could not restore the saved draft: \(error.localizedDescription)",isBusy:false) }

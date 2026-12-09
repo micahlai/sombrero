@@ -41,6 +41,7 @@ enum CameraColorFilter: String, CaseIterable, Codable, Sendable {
     case aurora = "Aurora"
     case magma = "Magma"
     case xRay = "X-Ray"
+    case custom = "Custom"
 
     // Each palette maps shadows through midtones to highlights.
     private static let emberRamp = colorRamp([0x170507, 0x671013, 0xCA3210, 0xFF9E24, 0xFFF4BD])
@@ -71,7 +72,7 @@ enum CameraColorFilter: String, CaseIterable, Codable, Sendable {
 
         let output: CIImage
         switch self {
-        case .none: return image
+        case .none, .custom: return image
         case .sepia:
             output = image.applyingFilter("CISepiaTone", parameters: [kCIInputIntensityKey: 0.9])
         case .blackAndWhite:
@@ -127,6 +128,7 @@ enum CameraDistortionFilter: String, CaseIterable, Codable, Sendable {
     case unevenEyes = "Uneven Eyes"
     case longFace = "Long Face"
     case squashedFace = "Squashed Face"
+    case custom = "Custom"
 
     var tracksFace: Bool {
         switch self {
@@ -193,7 +195,7 @@ enum CameraDistortionFilter: String, CaseIterable, Codable, Sendable {
         }
         let output: CIImage
         switch self {
-        case .none: return image
+        case .none, .custom: return image
         case .bulge:
             output = distortion("CIBumpDistortion", at: center, radius: radius, amount: 0.8)
         case .dent:

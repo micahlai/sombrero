@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import SwiftUI
 import AVKit
 import UniformTypeIdentifiers
@@ -49,10 +50,11 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
     var onCamera: (() -> Void)?
     var onCapture: (() -> Void)?
     var onCameraFiltersChanged: ((CameraFilters) -> Void)?
+    var onReplaceDraft: ((URL, PhotoRecipe?) throws -> URL)?
     var onCameraDeviceSelected: ((String) -> Void)?
     var onStopCamera: (() -> Void)?
     var onClose: (() -> Void)?
-    var onDraftChanged: ((NSAttributedString, URL?, [PhotoStroke]) -> Void)?
+    var onDraftChanged: ((NSAttributedString, URL?, [PhotoStroke], PhotoRecipe?) -> Void)?
 
     private let editor = PolaroidTextView()
     private let media = MessageMediaView()
@@ -70,8 +72,26 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
     private let drawButton = PolaroidButton("Draw", target: nil, action: nil)
     private let eraserButton = PolaroidButton("Eraser", target: nil, action: nil)
     private let undoDrawingButton = PolaroidButton("Undo", target: nil, action: nil)
-    private let drawingColor = NSColorWell()
-    private let penSize = NSSlider(value: 6, minValue: 1, maxValue: 24, target: nil, action: nil)
+    private let drawingColor = PhotoEditorSwatch(frame: .zero)
+    private let penSize = PhotoEditorSlider("Pen size", range: 1...24, value: 6)
+    private let warpSize = PhotoEditorSlider("Warp brush diameter", range: 0.02...0.36, value: 0.14)
+    private let warpSizeLabel = PolaroidStyle.label("Warp size", size: 12)
+    private let undoWarpButton = PolaroidButton("Undo", target: nil, action: nil)
+    private let toolControls = NSView()
+    private var warpActive = false
+    private var movingPush: PhotoPush?
+    private var shutterRecipe: PhotoRecipe?
+    private var priorEdits: (recipe: PhotoRecipe, ink: [PhotoStroke], drawing: Bool, warping: Bool)?
+    private let gradeEditors: PhotoGradeEditors
+    private let presetRenderer = PhotoRenderer()
+    private let presetQueue = DispatchQueue(label: "com.desktop-pet.preset-preview", qos: .userInitiated)
+    private var presetWork: DispatchWorkItem?
+    private var scopeBusy = false
+    private var scopePending: CGImage?
+    private var scopeGeneration = UUID()
+    private let scopeQueue = DispatchQueue(label: "com.desktop-pet.photo-scopes", qos: .userInitiated)
+    private var draftSave: DispatchWorkItem?
+    private var attachmentRequest = UUID()
     private var drawingActive = false
     var hasPhotoDrawing: Bool { !drawing.strokes.isEmpty }
     private let cameraControls = NSView()
@@ -80,19 +100,31 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
     private let closeButton = PolaroidButton("Close", drawing: .close, target: nil, action: nil)
     private var formatButtons: [PolaroidButton] = []
     private var scroll: NSScrollView!
+    private var capturedSource: CIImage?
+    private let stillRenderer = PhotoRenderer()
+    private let stillQueue = DispatchQueue(label: "com.desktop-pet.still-preview", qos: .userInteractive)
+    private var stillGeneration = UUID()
+    private var stillBusy = false
+    private var pendingStill: (CIImage, PhotoRecipe, PhotoPush?)?
+    private var recipe = PhotoRecipe()
     private var attachmentURL: URL?
     private var cameraActive = false
     private var cameraReady = false
     private var busy = false
     private var hasShown = false
+    private var isClosing = false
 
     var draftText: NSAttributedString { NSAttributedString(attributedString: editor.attributedString()) }
     var draftAttachmentURL: URL? { attachmentURL }
     var hasDraft: Bool { !MessageRichText.body(from: editor.attributedString()).plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || attachmentURL != nil }
 
-    override init() {
+    override convenience init() { self.init(presetStore: PhotoPresetStore()) }
+
+    init(presetStore: PhotoPresetStore) {
+        gradeEditors = PhotoGradeEditors(presetStore: presetStore)
         super.init()
         window.delegate = self
+        window.isMovableByWindowBackground = false
         paper.frame = window.contentView!.bounds; paper.autoresizingMask = [.width, .height]
         window.contentView = paper
         media.translatesAutoresizingMaskIntoConstraints = true
@@ -100,24 +132,56 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
         paper.addSubview(media)
         media.addSubview(drawing)
         drawing.setAccessibilityLabel("Draw on photo")
+        drawing.onWarp = { [weak self] push, finished in
+            guard let self else { return }
+            self.movingPush = finished ? nil : push
+            if finished, let push { self.recipe.warp.append(push) }
+            self.editsChanged(save: finished)
+            self.updateAvailability()
+        }
         drawing.onChange = { [weak self] in
             self?.updateAvailability()
             self?.notifyDraftChanged()
         }
-        cameraPreviewHost.autoresizingMask = [.width, .height]; media.addSubview(cameraPreviewHost)
+        cameraPreviewHost.autoresizingMask = [.width, .height]
+        media.addSubview(cameraPreviewHost, positioned: .below, relativeTo: drawing)
         cameraPreviewHost.isHidden = true
         paper.addSubview(topControls)
         [closeButton, cameraButton, attachButton, removeButton, cameraControls].forEach { topControls.addSubview($0) }
-        [drawButton, drawingColor, penSize, eraserButton, undoDrawingButton].forEach { topControls.addSubview($0) }
+        paper.addSubview(toolControls)
+        [drawButton, drawingColor, penSize, eraserButton, undoDrawingButton, warpSizeLabel, warpSize, undoWarpButton]
+            .forEach { toolControls.addSubview($0) }
+        undoWarpButton.target = self; undoWarpButton.action = #selector(undoWarp)
+        undoWarpButton.setAccessibilityLabel("Undo last warp")
+        window.dismissTransient = { [weak self] in self?.gradeEditors.dismissTransient() ?? false }
+        gradeEditors.onGrade = { [weak self] grade in
+            guard let self, self.shutterRecipe == nil, !self.busy else { return }
+            self.recipe.grade = grade
+            self.editsChanged(save: true)
+        }
+        gradeEditors.presets.renderPreview = { [weak self] grade, dimension, done in
+            self?.renderPreset(grade, dimension: dimension, completion: done)
+        }
+        gradeEditors.picker.onColor = { [weak self] target, pigment in
+            guard let self, !self.busy, self.shutterRecipe == nil else { return }
+            switch target {
+            case .ink:
+                self.drawingColor.pigment = pigment.ink
+                self.drawing.color = pigment.ink; self.drawing.erases = false
+                self.updateAvailability()
+            case .gradient(let id): self.gradeEditors.changeStop(id, to: pigment)
+            }
+        }
         drawButton.target = self; drawButton.action = #selector(toggleDrawing)
         eraserButton.target = self; eraserButton.action = #selector(toggleEraser)
         undoDrawingButton.target = self; undoDrawingButton.action = #selector(undoDrawing)
         undoDrawingButton.setAccessibilityLabel("Undo last stroke")
-        drawingColor.color = drawing.color
+        drawingColor.pigment = drawing.color
         drawingColor.setAccessibilityLabel("Pen color")
         drawingColor.target = self; drawingColor.action = #selector(changeDrawingColor)
         penSize.setAccessibilityLabel("Pen size")
-        penSize.target = self; penSize.action = #selector(changePenSize)
+        penSize.onChange = { [weak self] value in self?.drawing.penSize = value }
+        warpSize.onChange = { [weak self] _ in self?.updateAvailability() }
         closeButton.target = self; closeButton.action = #selector(closeWindow)
         attachButton.target = self; attachButton.action = #selector(pickAttachment)
         removeButton.target = self; removeButton.action = #selector(removeAttachment)
@@ -162,11 +226,16 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
         cameraButton.frame = NSRect(x: 29, y: 0, width: 57, height: height)
         attachButton.frame = NSRect(x: 92, y: 0, width: 27, height: height)
         removeButton.frame = NSRect(x: 121, y: 0, width: 25, height: height)
-        drawButton.frame = NSRect(x: 151, y: 0, width: 54, height: height)
-        drawingColor.frame = NSRect(x: 211, y: 0, width: 30, height: height)
-        penSize.frame = NSRect(x: 245, y: 0, width: 60, height: height)
-        eraserButton.frame = NSRect(x: 309, y: 0, width: 53, height: height)
-        undoDrawingButton.frame = NSRect(x: 364, y: 0, width: 44, height: height)
+        toolControls.frame = NSRect(x: topControls.frame.minX + 149, y: topControls.frame.minY,
+                                    width: 262, height: height)
+        drawButton.frame = NSRect(x: 0, y: 0, width: 54, height: height)
+        drawingColor.frame = NSRect(x: 60, y: 0, width: 30, height: height)
+        penSize.frame = NSRect(x: 94, y: 0, width: 60, height: height)
+        eraserButton.frame = NSRect(x: 158, y: 0, width: 53, height: height)
+        undoDrawingButton.frame = NSRect(x: 212, y: 0, width: 44, height: height)
+        warpSizeLabel.frame = NSRect(x: 59, y: 2, width: 71, height: height - 1)
+        warpSize.frame = NSRect(x: 130, y: 0, width: 67, height: height)
+        undoWarpButton.frame = NSRect(x: 206, y: 0, width: 49, height: height)
         let cameraX: CGFloat = attachmentURL == nil ? 128 : 152
         cameraControls.frame = NSRect(x: cameraX, y: 0, width: topControls.bounds.width-cameraX, height: height)
         let shutterX = cameraControls.bounds.width - 31
@@ -189,40 +258,225 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
     }
 
     func show() {
+        isClosing = false
         if !hasShown { window.center(); hasShown = true }
         date.stringValue = DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .none)
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         window.makeFirstResponder(editor)
+        syncGradeWindows()
+        if gradeEditors.isVisible { redrawCapturedPhoto() }
     }
 
-    func setDraft(text: NSAttributedString, attachmentURL: URL?, strokes: [PhotoStroke] = []) {
+    func setDraft(text: NSAttributedString, attachmentURL: URL?, strokes: [PhotoStroke] = [], photoRecipe: PhotoRecipe? = nil) {
         editor.textStorage?.setAttributedString(MessageRichText.attributed(from: MessageRichText.body(from: text)))
         if text.length == 0 {
             editor.typingAttributes = [.font: AppTypography.font(size:18), .foregroundColor: PolaroidStyle.ink]
         }
-        setAttachment(attachmentURL, strokes: strokes)
+        if let attachmentURL, let photoRecipe {
+            applyCapturedPhoto(attachmentURL, recipe: photoRecipe, keepsTool: false)
+        } else {
+            setAttachment(attachmentURL, strokes: strokes)
+        }
     }
 
     func setAttachment(_ url: URL?) { setAttachment(url, strokes: []) }
 
     private func setAttachment(_ url: URL?, strokes: [PhotoStroke]) {
+        attachmentRequest = UUID()
+        let wasUsingCamera = cameraActive
+        priorEdits = nil
+        setCameraPreviewActive(false)
+        invalidateStill()
+        capturedSource = nil
+        recipe = PhotoRecipe()
+        setFilterLabels()
+        gradeEditors.hide(allPickers: true)
         attachmentURL = url
         drawingActive = false
         drawing.photo = nil
         drawing.strokes = strokes
-        let wasUsingCamera = cameraActive
-        setCameraPreviewActive(false, ready: false)
+        warpActive = false
         if wasUsingCamera { onStopCamera?() }
         removeButton.isHidden = url == nil
         if let url {
             media.load(url: url) { [weak self] error in
-                guard let self else { return }
+                guard let self, self.attachmentURL == url else { return }
                 if let error { self.status.stringValue = error.localizedDescription }
                 self.drawing.photo = self.media.photo
                 self.updateAvailability()
             }
         } else { media.clear(message: "Camera preview") }
         layoutPaper(); updateAvailability(); notifyDraftChanged()
+    }
+
+    func setCapturedPhoto(_ url: URL, aspect: Double? = nil) -> Bool {
+        guard CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) != nil else {
+            setCameraPreviewActive(false)
+            setStatus("Could not read the original photo.")
+            return false
+        }
+        var snapshot = shutterRecipe ?? currentRecipe()
+        snapshot.framingAspect = aspect
+        do {
+            let retained = try onReplaceDraft?(url, snapshot) ?? url
+            applyCapturedPhoto(retained, recipe: snapshot, keepsTool: true)
+            return true
+        } catch {
+            setCameraPreviewActive(false)
+            setStatus("Could not keep the new photo: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    private func applyCapturedPhoto(_ url: URL, recipe: PhotoRecipe, keepsTool: Bool) {
+        guard let source = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else {
+            setStatus("Could not read the original photo."); return
+        }
+        attachmentRequest = UUID()
+        priorEdits = nil
+        shutterRecipe = nil
+        attachmentURL = url
+        capturedSource = source
+        invalidateStill()
+        self.recipe = recipe
+        drawing.strokes = recipe.ink
+        if !keepsTool {
+            warpActive = recipe.filters.distortion == .custom
+            drawingActive = false
+        }
+        setFilterLabels()
+        gradeEditors.setGrade(recipe.grade)
+        setCameraPreviewActive(false)
+        removeButton.isHidden = false
+        redrawCapturedPhoto()
+        layoutPaper(); updateAvailability()
+    }
+
+    private func invalidateStill() {
+        stillGeneration = UUID(); pendingStill = nil
+        presetWork?.cancel(); presetWork = nil
+        invalidateScopes()
+    }
+
+    private func renderPreset(_ grade: PhotoGrade, dimension: CGFloat, completion: @escaping (CGImage?) -> Void) {
+        guard let source = capturedSource, !cameraActive else { completion(nil); return }
+        var snapshot = renderRecipe()
+        snapshot.filters.color = .custom
+        snapshot.grade = grade
+        let renderer = presetRenderer
+        let token = stillGeneration
+        let recipe = snapshot
+        presetWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            let face = renderer.face(in: source, recipe: recipe)
+            let frame = renderer.render(source, recipe: recipe, face: face, maximumDimension: dimension, cachesSource: true)
+            DispatchQueue.main.async {
+                guard let self, self.stillGeneration == token, !self.isClosing else { return }
+                completion(frame)
+            }
+        }
+        presetWork = work
+        presetQueue.async(execute: work)
+    }
+
+    private func redrawCapturedPhoto() {
+        guard let source = capturedSource, !cameraActive else { return }
+        pendingStill = (source, renderRecipe(), movingPush)
+        renderPendingStill()
+    }
+
+    private func renderPendingStill() {
+        guard !stillBusy, let (source, recipe, active) = pendingStill else { return }
+        stillBusy = true; pendingStill = nil
+        let token = stillGeneration
+        let renderer = stillRenderer
+        stillQueue.async { [weak self] in
+            let face = renderer.face(in: source, recipe: recipe)
+            let frame = renderer.render(source, recipe: recipe, face: face, maximumDimension: 1040,
+                                        activePush: active, cachesSource: true)
+            RunLoop.main.perform(inModes: [.common, .eventTracking]) {
+                guard let self else { return }
+                self.stillBusy = false
+                if self.stillGeneration == token, !self.cameraActive, !self.isClosing {
+                    if let frame {
+                        self.media.showPhoto(frame)
+                        self.drawing.photo = NSImage(cgImage: frame, size: .zero)
+                        // During a drag, intermediate photo frames can display in
+                        // order. Scopes only analyze the latest requested edit.
+                        if self.pendingStill == nil { self.requestScopes(frame) }
+                        self.updateAvailability()
+                    } else if self.pendingStill == nil {
+                        self.setStatus("Could not render the photo.")
+                    }
+                }
+                self.renderPendingStill()
+            }
+        }
+    }
+
+    private func requestScopes(_ frame: CGImage) {
+        guard gradeEditors.isVisible else { return }
+        if scopeBusy {
+            scopePending = frame
+            return
+        }
+        scopeBusy = true
+        let token = scopeGeneration
+        let aperture = drawing.bounds.size
+        scopeQueue.async { [weak self] in
+            let result = PhotoScopes(image: frame, aperture: aperture)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.scopeBusy = false
+                if token == self.scopeGeneration, let result { self.gradeEditors.showScopes(result) }
+                if let pending = self.scopePending {
+                    self.scopePending = nil; self.requestScopes(pending)
+                }
+            }
+        }
+    }
+
+    private func invalidateScopes() {
+        scopeGeneration = UUID(); scopePending = nil
+    }
+
+    private func currentRecipe() -> PhotoRecipe {
+        var snapshot = recipe
+        snapshot.ink = drawing.strokes
+        return snapshot
+    }
+
+    private func renderRecipe() -> PhotoRecipe {
+        var snapshot = recipe
+        snapshot.ink = []
+        return snapshot
+    }
+
+    private func setFilterLabels() {
+        colorSelector.select(index: CameraColorFilter.allCases.firstIndex(of: recipe.filters.color)!)
+        distortionSelector.select(index: CameraDistortionFilter.allCases.firstIndex(of: recipe.filters.distortion)!)
+    }
+
+    private func syncGradeWindows() {
+        if !isClosing, window.isVisible, !cameraActive, capturedSource != nil, recipe.filters.color == .custom {
+            gradeEditors.show(for: window)
+        } else if gradeEditors.isVisible {
+            gradeEditors.hide()
+        }
+    }
+
+    private func editsChanged(save: Bool) {
+        invalidateScopes()
+        if cameraActive { onCameraFiltersChanged?(recipe.filters) }
+        else {
+            redrawCapturedPhoto()
+            if save {
+                draftSave?.cancel()
+                let work = DispatchWorkItem { [weak self] in self?.notifyDraftChanged() }
+                draftSave = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: work)
+            }
+        }
     }
 
     func setStatus(_ value: String, isBusy: Bool = false) {
@@ -253,15 +507,53 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
     }
 
     func setCameraPreviewActive(_ active: Bool, ready: Bool = false) {
+        let changed = active != cameraActive
+        colorSelector.limitOptions(to: CameraColorFilter.allCases.count - (active ? 1 : 0))
+        distortionSelector.limitOptions(to: CameraDistortionFilter.allCases.count - (active ? 1 : 0))
+        if active && changed {
+            invalidateStill()
+            attachmentRequest = UUID()
+            notifyDraftChanged()
+            priorEdits = (recipe, drawing.strokes, drawingActive, warpActive)
+            recipe = PhotoRecipe()
+            drawing.strokes = []
+            drawingActive = false; warpActive = false
+            gradeEditors.hide(allPickers: true)
+            gradeEditors.setGrade(recipe.grade)
+            setFilterLabels()
+        }
         cameraActive = active; cameraReady = ready
+        if !active {
+            shutterRecipe = nil
+            if let prior = priorEdits {
+                recipe = prior.recipe; drawing.strokes = prior.ink
+                drawingActive = prior.drawing; warpActive = prior.warping
+                priorEdits = nil
+                setFilterLabels(); gradeEditors.setGrade(recipe.grade)
+                redrawCapturedPhoto()
+            }
+        } else if ready {
+            shutterRecipe = nil
+        }
         cameraPreviewHost.isHidden = !active
         cameraButton.title = active ? "Stop" : (attachmentURL == nil ? "Camera" : "Retake")
         cameraButton.setAccessibilityLabel(active ? "Stop camera" : "Start camera")
         if active { media.pause() }
+        if changed {
+            invalidateScopes()
+            if active { onCameraFiltersChanged?(recipe.filters) }
+            layoutPaper()
+        }
+        syncGradeWindows()
         updateAvailability()
     }
 
     func windowWillClose(_ notification: Notification) {
+        isClosing = true
+        drawing.finishGesture()
+        gradeEditors.hide(allPickers: true)
+        invalidateStill()
+        attachmentRequest = UUID()
         media.pause(); onStopCamera?(); notifyDraftChanged(); onClose?()
     }
     func textDidChange(_ notification: Notification) {
@@ -283,59 +575,105 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
         }
         editor.needsDisplay=true; updateAvailability(); notifyDraftChanged()
     }
-    private func notifyDraftChanged() { onDraftChanged?(draftText, attachmentURL, drawing.strokes) }
+    func notifyDraftChanged() {
+        draftSave?.cancel(); draftSave = nil
+        let storedInk = priorEdits?.ink ?? drawing.strokes
+        var storedRecipe = priorEdits?.recipe ?? recipe
+        storedRecipe.ink = storedInk
+        onDraftChanged?(draftText, attachmentURL, storedInk, capturedSource == nil ? nil : storedRecipe)
+    }
+
     private func updateAvailability() {
-        sendButton.isEnabled = hasDraft && !busy && !cameraActive
-        removeButton.isEnabled = attachmentURL != nil && !busy
-        cameraButton.isEnabled = !busy
+        let locked = busy || shutterRecipe != nil
+        sendButton.isEnabled = hasDraft && !locked && !cameraActive
+        removeButton.isEnabled = attachmentURL != nil && !locked
+        removeButton.isHidden = attachmentURL == nil || cameraActive
+        cameraButton.isEnabled = !locked
         cameraControls.isHidden = !cameraActive
-        let photoVisible = drawing.photo != nil && !cameraActive
-        drawButton.isHidden = !photoVisible
-        drawButton.isEnabled = !busy
+        let photoVisible = !cameraActive && (drawing.photo != nil || capturedSource != nil)
+        let customWarp = recipe.filters.distortion == .custom && capturedSource != nil && !cameraActive
+        let warp = customWarp && warpActive
+        let inkControls = photoVisible && drawingActive && !warp
+        toolControls.isHidden = !photoVisible
+        drawButton.isEnabled = !locked
         drawing.isHidden = !photoVisible
-        drawing.isDrawingEnabled = photoVisible && drawingActive && !busy
-        drawButton.title = drawingActive ? "Done" : "Draw"
+        drawing.isDrawingEnabled = photoVisible && (warp || drawingActive) && !locked
+        drawing.warpDiameter = warp ? warpSize.value : nil
+        drawButton.title = customWarp ? (warp ? "Draw" : "Warp") : (drawingActive ? "Done" : "Draw")
+        drawButton.setAccessibilityLabel(customWarp ? (warp ? "Switch to Draw" : "Switch to Warp") : drawButton.title)
+        drawButton.toolTip = drawButton.accessibilityLabel()
         eraserButton.title = drawing.erases ? "Pen" : "Eraser"
-        for control in [drawingColor, penSize, eraserButton] as [NSControl] {
-            control.isHidden = !photoVisible || !drawingActive
-            control.isEnabled = !busy
-        }
-        undoDrawingButton.isHidden = !photoVisible || !drawingActive
-        undoDrawingButton.isEnabled = !busy && hasPhotoDrawing
-        captureButton.isEnabled = cameraActive && cameraReady && !busy
+        drawingColor.isHidden = !inkControls; drawingColor.isEnabled = !locked
+        penSize.isHidden = !inkControls
+        eraserButton.isHidden = !inkControls; eraserButton.isEnabled = !locked
+        undoDrawingButton.isHidden = !inkControls
+        undoDrawingButton.isEnabled = !locked && hasPhotoDrawing
+        warpSize.isHidden = !warp; warpSizeLabel.isHidden = !warp
+        undoWarpButton.isHidden = !warp
+        undoWarpButton.isEnabled = !locked && !recipe.warp.isEmpty
+        if !inkControls && gradeEditors.picker.target == .ink && shutterRecipe == nil { gradeEditors.picker.dismiss() }
+        captureButton.isEnabled = cameraActive && cameraReady && !locked
         for selector in [colorSelector, distortionSelector] {
-            selector.isHidden = !cameraActive
-            selector.isEnabled = captureButton.isEnabled
+            selector.isHidden = !cameraActive && capturedSource == nil
+            selector.isEnabled = !locked && (captureButton.isEnabled || (!cameraActive && capturedSource != nil))
         }
-        attachButton.isEnabled = !busy
-        devicePicker.isEnabled = cameraActive && cameraReady && !busy && devicePicker.numberOfItems > 1
+        gradeEditors.isEditable = !locked
+        attachButton.isEnabled = !locked
+        penSize.isEditingEnabled = !locked; warpSize.isEditingEnabled = !locked
+        devicePicker.isEnabled = cameraActive && cameraReady && !locked && devicePicker.numberOfItems > 1
         formatButtons.forEach { $0.isEnabled = !busy }
     }
+
     @objc private func toggleDrawing() {
-        drawingActive.toggle()
+        drawing.finishGesture()
+        if recipe.filters.distortion == .custom {
+            warpActive.toggle(); drawingActive = !warpActive
+        } else {
+            drawingActive.toggle()
+        }
         updateAvailability()
     }
+
     @objc private func toggleEraser() {
         drawing.erases.toggle()
         updateAvailability()
     }
+
     @objc private func changeDrawingColor() {
-        drawing.color = drawingColor.color
-        drawing.erases = false
-        updateAvailability()
+        gradeEditors.picker.open(.ink, color: PhotoColor(drawing.color), beside: drawingColor)
     }
-    @objc private func changePenSize() { drawing.penSize = CGFloat(penSize.doubleValue) }
+
     @objc private func undoDrawing() { drawing.undoStroke() }
+
+    @objc private func undoWarp() {
+        guard movingPush == nil, !recipe.warp.isEmpty else { return }
+        recipe.warp.removeLast()
+        editsChanged(save: true); updateAvailability()
+    }
 
     @objc private func send() {
         guard sendButton.isEnabled else { return }
-        guard hasPhotoDrawing else { onSend?(draftText, attachmentURL); return }
+        drawing.finishGesture()
+        notifyDraftChanged()
+        let text = draftText
+        guard hasPhotoDrawing || capturedSource != nil else { onSend?(text, attachmentURL); return }
         do {
-            let flattened = try drawing.flattenedPhoto()
+            let flattened: URL
+            if let capturedSource {
+                let snapshot = currentRecipe()
+                let exporter = PhotoRenderer()
+                let face = exporter.face(in: capturedSource, recipe: snapshot)
+                guard let frame = exporter.render(capturedSource, recipe: snapshot, face: face) else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                flattened = try PhotoDrawingView.export(frame, ink: snapshot.ink, keepsResolution: true)
+            } else {
+                flattened = try drawing.flattenedPhoto()
+            }
             defer { try? FileManager.default.removeItem(at: flattened) }
-            onSend?(draftText, flattened)
+            onSend?(text, flattened)
         } catch {
-            setStatus("Could not export the drawing: \(error.localizedDescription)")
+            setStatus("Could not export the photo: \(error.localizedDescription)")
         }
     }
     @objc private func pickAttachment() {
@@ -352,19 +690,61 @@ final class MessageComposerWindow: NSObject, NSWindowDelegate, NSTextViewDelegat
               let type = values.contentType ?? UTType(filenameExtension: url.pathExtension), type.conforms(to: .image) || type.conforms(to: .movie) else {
             setStatus("Choose a supported photo or video file."); return
         }
-        onStopCamera?(); setAttachment(url); setStatus("")
+        let request = UUID()
+        attachmentRequest = request
+        if type.conforms(to: .movie) {
+            Task { @MainActor [weak self] in
+                let playable = (try? await AVURLAsset(url: url).load(.isPlayable)) == true
+                guard let self, self.attachmentRequest == request else { return }
+                if playable { self.replaceAttachment(url) }
+                else { self.setStatus("Could not open the replacement video.") }
+            }
+        } else if NSImage(contentsOf: url)?.isValid == true {
+            replaceAttachment(url)
+        } else {
+            setStatus("Could not open the replacement photo.")
+        }
     }
+    private func replaceAttachment(_ url: URL) {
+        do {
+            let retained = try onReplaceDraft?(url, nil) ?? url
+            setAttachment(retained); setStatus("")
+        } catch {
+            setStatus("Could not keep the replacement: \(error.localizedDescription)")
+        }
+    }
+
     @objc private func removeAttachment() { setAttachment(nil) }
     @objc private func requestCamera() {
         guard !busy else { return }
         if cameraActive { stopCamera() } else { onCamera?() }
     }
     @objc private func closeWindow() { window.close() }
-    @objc private func capturePhoto() { guard captureButton.isEnabled else { return }; onCapture?() }
+    @objc private func capturePhoto() {
+        guard captureButton.isEnabled, let onCapture else { return }
+        attachmentRequest = UUID()
+        drawing.finishGesture()
+        shutterRecipe = currentRecipe()
+        updateAvailability()
+        onCapture()
+    }
+
     private func changeCameraFilters() {
+        drawing.finishGesture()
+        let previous = recipe.filters
         let color = CameraColorFilter.allCases[colorSelector.selectedIndex]
         let distortion = CameraDistortionFilter.allCases[distortionSelector.selectedIndex]
-        onCameraFiltersChanged?(CameraFilters(color: color, distortion: distortion))
+        recipe.filters = CameraFilters(color: color, distortion: distortion)
+        if previous.distortion != distortion {
+            if distortion == .custom {
+                warpActive = true; drawingActive = false
+            } else if previous.distortion == .custom {
+                warpActive = false
+            }
+        }
+        syncGradeWindows()
+        updateAvailability()
+        editsChanged(save: true)
     }
 
     @objc private func stopCamera() { onStopCamera?(); setCameraPreviewActive(false) }
@@ -713,6 +1093,7 @@ private final class PolaroidImageView: NSImageView {
 private final class MessageMediaView: NSView {
     var onDrop: ((URL) -> Void)?
     private let image = PolaroidImageView()
+    private let captured = CameraPreviewView()
     var photo: NSImage? { image.image }
     private let video = AVPlayerView()
     private let label = NSTextField(wrappingLabelWithString: "Choose a photo or video, or drop one here.")
@@ -726,20 +1107,29 @@ private final class MessageMediaView: NSView {
         layer?.cornerRadius = 3; layer?.masksToBounds = true
         video.controlsStyle = .inline
         label.alignment = .center; label.textColor = PolaroidStyle.mutedInk; label.font = AppTypography.font(size:16)
-        for view in [image, video, label] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
-        NSLayoutConstraint.activate([image.leadingAnchor.constraint(equalTo: leadingAnchor), image.trailingAnchor.constraint(equalTo: trailingAnchor),
+        captured.setAccessibilityLabel("Captured photo")
+        for view in [image, captured, video, label] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
+        NSLayoutConstraint.activate([captured.leadingAnchor.constraint(equalTo: leadingAnchor),
+                                     captured.trailingAnchor.constraint(equalTo: trailingAnchor),
+                                     captured.topAnchor.constraint(equalTo: topAnchor),
+                                     captured.bottomAnchor.constraint(equalTo: bottomAnchor),
+                                     image.leadingAnchor.constraint(equalTo: leadingAnchor), image.trailingAnchor.constraint(equalTo: trailingAnchor),
                                      image.topAnchor.constraint(equalTo: topAnchor), image.bottomAnchor.constraint(equalTo: bottomAnchor),
                                      video.leadingAnchor.constraint(equalTo: leadingAnchor), video.trailingAnchor.constraint(equalTo: trailingAnchor),
                                      video.topAnchor.constraint(equalTo: topAnchor), video.bottomAnchor.constraint(equalTo: bottomAnchor),
                                      label.centerXAnchor.constraint(equalTo: centerXAnchor), label.centerYAnchor.constraint(equalTo: centerYAnchor),
                                      label.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -32)])
-        image.isHidden = true; video.isHidden = true
+        image.isHidden = true; captured.isHidden = true; video.isHidden = true
         registerForDraggedTypes([.fileURL])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func clear(message: String) {
-        generation += 1; observation = nil; pause(); video.player = nil; image.image = nil
-        image.isHidden = true; video.isHidden = true; label.isHidden = false; label.stringValue = message
+        generation += 1; observation = nil; pause(); video.player = nil; image.image = nil; captured.layer?.contents = nil
+        image.isHidden = true; captured.isHidden = true; video.isHidden = true; label.isHidden = false; label.stringValue = message
+    }
+    func showPhoto(_ frame: CGImage) {
+        if captured.isHidden { clear(message: "") }
+        captured.show(frame); captured.isHidden = false; label.isHidden = true
     }
     func pause() { video.player?.pause() }
     func load(url: URL, mediaType: String? = nil, completion: @escaping (Error?) -> Void) {

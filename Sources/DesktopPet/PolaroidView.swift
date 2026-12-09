@@ -39,7 +39,10 @@ final class PolaroidWindow: NSWindow {
         contentMinSize = NSSize(width: 420, height: 420 * 1384 / 1140)
         setAccessibilityLabel(title)
     }
-    override func cancelOperation(_ sender: Any?) { close() }
+    var dismissTransient: (() -> Bool)?
+    override func cancelOperation(_ sender: Any?) {
+        if dismissTransient?() != true { close() }
+    }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
             switch event.charactersIgnoringModifiers?.lowercased() {
@@ -146,12 +149,22 @@ final class PolaroidButton: NSButton {
         font = AppTypography.font(size: 14)
         setAccessibilityLabel(title); toolTip = title
     }
+    private var handler: (() -> Void)?
+
+    convenience init(_ title: String, drawing: Drawing = .text, handler: @escaping () -> Void) {
+        self.init(title, drawing: drawing, target: nil, action: nil)
+        self.handler = handler
+        target = self; action = #selector(invokeHandler)
+    }
+
+    @objc private func invokeHandler() { handler?() }
+
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override var mouseDownCanMoveWindow: Bool { false }
     override func draw(_ dirtyRect: NSRect) {
         let ink = PolaroidStyle.ink.withAlphaComponent(isEnabled ? 1 : 0.32)
         let r = bounds.insetBy(dx: 3, dy: 3)
-        if isHighlighted || drawing == .send {
+        if isHighlighted || state == .on || drawing == .send {
             ink.withAlphaComponent(isHighlighted ? 0.17 : 0.07).setFill()
             NSBezierPath(roundedRect: r, xRadius: 7, yRadius: 6).fill()
         }
@@ -211,6 +224,7 @@ final class PolaroidCameraPicker: NSPopUpButton {
 
 final class PolaroidFilterSelector: NSView {
     private let options: [String]
+    private var optionCount: Int
     private let selectionLabel = PolaroidStyle.label(size: 10.5)
     private let previous: PolaroidButton
     private let next: PolaroidButton
@@ -226,6 +240,7 @@ final class PolaroidFilterSelector: NSView {
 
     init(_ category: String, options: [String]) {
         self.options = options
+        optionCount = options.count
         previous = PolaroidButton("Previous \(category.lowercased()) filter", drawing: .previous,
                                  target: nil, action: nil)
         next = PolaroidButton("Next \(category.lowercased()) filter", drawing: .next,
@@ -256,10 +271,20 @@ final class PolaroidFilterSelector: NSView {
 
     private func step(by offset: Int) {
         guard isEnabled else { return }
-        selectedIndex = (selectedIndex + offset + options.count) % options.count
+        selectedIndex = (selectedIndex + offset + optionCount) % optionCount
         updateLabel()
         NSAccessibility.post(element: selectionLabel, notification: .valueChanged)
         onChange?()
+    }
+
+    func limitOptions(to count: Int) {
+        optionCount = min(options.count, max(1, count))
+        if selectedIndex >= optionCount { select(index: 0) }
+    }
+
+    func select(index: Int) {
+        guard (0..<optionCount).contains(index) else { return }
+        selectedIndex = index; updateLabel()
     }
 
     private func updateLabel() {

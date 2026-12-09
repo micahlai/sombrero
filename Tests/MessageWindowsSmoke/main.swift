@@ -75,11 +75,11 @@ precondition(distortionLabel.frame.width >= distortionLabel.intrinsicContentSize
 try snapshot(paper,name:"polaroid-camera")
 nextColor.performClick(nil)
 nextDistortion.performClick(nil)
-for _ in CameraColorFilter.allCases {
+for _ in CameraColorFilter.allCases.dropLast() {
     nextColor.performClick(nil)
     precondition(colorLabel.frame.width >= colorLabel.intrinsicContentSize.width + 6)
 }
-for _ in CameraDistortionFilter.allCases {
+for _ in CameraDistortionFilter.allCases.dropLast() {
     nextDistortion.performClick(nil)
     precondition(distortionLabel.frame.width >= distortionLabel.intrinsicContentSize.width + 6)
 }
@@ -89,11 +89,11 @@ precondition(Array(selectedFilters.prefix(4)) == [
     CameraFilters(distortion: .squashedFace),
     CameraFilters()
 ])
-let colorSteps = selectedFilters.dropFirst(4).prefix(CameraColorFilter.allCases.count)
-let distortionSteps = selectedFilters.suffix(CameraDistortionFilter.allCases.count)
-precondition(colorSteps.map(\.color) == Array(CameraColorFilter.allCases.dropFirst()) + [.none])
+let colorSteps = selectedFilters.dropFirst(4).prefix(CameraColorFilter.allCases.count - 1)
+let distortionSteps = selectedFilters.suffix(CameraDistortionFilter.allCases.count - 1)
+precondition(colorSteps.map(\.color) == Array(CameraColorFilter.allCases.dropFirst().dropLast()) + [.none])
 precondition(colorSteps.allSatisfy { $0.distortion == .none })
-precondition(distortionSteps.map(\.distortion) == Array(CameraDistortionFilter.allCases.dropFirst()) + [.none])
+precondition(distortionSteps.map(\.distortion) == Array(CameraDistortionFilter.allCases.dropFirst().dropLast()) + [.none])
 precondition(distortionSteps.allSatisfy { $0.color == .none })
 precondition(Array(colorSteps.dropLast().suffix(thermalGroup.count).map(\.color)) == thermalGroup)
 composer.setCameraPreviewActive(true, ready: false)
@@ -284,7 +284,7 @@ precondition(drawing.isDrawingEnabled)
 let undoDrawing = drawingButtons.first { $0.title == "Undo" }!
 precondition(!undoDrawing.isHidden && !undoDrawing.isEnabled)
 var savedStrokeCounts: [Int] = []
-drawingComposer.onDraftChanged = { _, _, strokes in savedStrokeCounts.append(strokes.count) }
+drawingComposer.onDraftChanged = { _, _, strokes, _ in savedStrokeCounts.append(strokes.count) }
 let center = drawing.convert(NSPoint(x: drawing.bounds.midX, y: drawing.bounds.midY), to: nil)
 func drawingEvent(_ type: NSEvent.EventType, at point: NSPoint) -> NSEvent {
     NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
@@ -351,8 +351,8 @@ let checker = CIFilter(name: "CICheckerboardGenerator", parameters: [
 let context = CIContext(options: [.cacheIntermediates: false])
 let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 let originalJPEG = context.jpegRepresentation(of: checker, colorSpace: colorSpace)!
-let colorFilters = CameraColorFilter.allCases.filter { $0 != .none }
-let distortionFilters = CameraDistortionFilter.allCases.filter { $0 != .none }
+let colorFilters = CameraColorFilter.allCases.filter { $0 != .none && $0 != .custom }
+let distortionFilters = CameraDistortionFilter.allCases.filter { $0 != .none && $0 != .custom }
 precondition(CameraFilters().isEmpty && CameraFilters().apply(to: checker) === checker)
 var thermalRenders = Set<Data>()
 for color in colorFilters {
@@ -382,3 +382,422 @@ let warpOnly = context.jpegRepresentation(of: CameraFilters(distortion: combined
 let fallback = context.jpegRepresentation(of: combined.apply(to: checker), colorSpace: colorSpace)!
 precondition(both != originalJPEG && both != colorOnly && both != warpOnly && both != fallback)
 print("PASS camera filters: \(colorFilters.count) color effects and \(distortionFilters.count) distortions render to JPEG, independently or together")
+
+let shutterFixtureURL = imageURL.deletingLastPathComponent().appendingPathComponent("shutter-original.jpg")
+try originalJPEG.write(to: shutterFixtureURL)
+let shutter = MessageComposerWindow()
+let shutterViews = descendants(shutter.window.contentView!)
+let shutterColor = shutterViews.compactMap { $0 as? PolaroidFilterSelector }.first!
+let shutterArrows = shutterColor.subviews.compactMap { $0 as? NSButton }
+shutter.setCameraPreviewActive(true, ready: true)
+shutterArrows.first { $0.title == "Next color filter" }!.performClick(nil)
+shutterArrows.first { $0.title == "Next color filter" }!.performClick(nil)
+precondition(shutter.setCapturedPhoto(shutterFixtureURL))
+let stillWait = Date().addingTimeInterval(1)
+while shutterDrawingPlaceholder(shutterViews) == nil && Date() < stillWait { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+func shutterDrawingPlaceholder(_ views: [NSView]) -> NSImage? {
+    views.compactMap { $0 as? PhotoDrawingView }.first?.photo
+}
+let shutterDrawing = shutterViews.compactMap { $0 as? PhotoDrawingView }.first!
+func shutterPixel() -> NSColor {
+    NSBitmapImageRep(data: shutterDrawing.photo!.tiffRepresentation!)!
+        .colorAt(x: 10, y: 10)!.usingColorSpace(.sRGB)!
+}
+let gray = shutterPixel()
+precondition(abs(gray.redComponent - gray.greenComponent) < 0.02)
+precondition(shutter.cameraPreviewHost.isHidden && !shutterColor.isHidden)
+shutterArrows.first { $0.title == "Previous color filter" }!.performClick(nil)
+shutterArrows.first { $0.title == "Previous color filter" }!.performClick(nil)
+let colorWait = Date().addingTimeInterval(1)
+while abs(shutterPixel().redComponent - shutterPixel().greenComponent) < 0.2 && Date() < colorWait {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+}
+let restored = shutterPixel()
+precondition(abs(restored.redComponent - restored.greenComponent) > 0.2)
+let retainedJPEG = try Data(contentsOf: shutterFixtureURL)
+precondition(retainedJPEG == originalJPEG)
+print("PASS shutter transition: Black & White to None recovers source colors with live preview stopped")
+
+func png(_ frame: CGImage) -> Data {
+    NSBitmapImageRep(cgImage: frame).representation(using: .png, properties: [:])!
+}
+
+precondition(MessageArtwork.galleryImage(named: "picker-pigment") != nil)
+precondition(PhotoColor(hue: 0, saturation: 1, value: 1) == PhotoColor(red: 1, green: 0, blue: 0))
+precondition(PhotoColor(hue: 0.8, saturation: 1, value: 0) == .black)
+precondition(PhotoColor(hue: 0.3, saturation: 0, value: 0.45) == PhotoColor(red: 0.45, green: 0.45, blue: 0.45))
+let renderer = PhotoRenderer()
+let unedited = renderer.render(checker, recipe: PhotoRecipe(), face: nil)!
+var custom = PhotoRecipe(filters: CameraFilters(color: .custom, distortion: .custom))
+precondition(png(renderer.render(checker, recipe: custom, face: nil)!) == png(unedited))
+custom.grade.basic = [0.17, -0.11, 0.13, 0.21]
+custom.grade.wheels = [
+    GradeWheel(offset: CGPoint(x: 0.15, y: 0.32), luminance: 0.10),
+    GradeWheel(offset: CGPoint(x: -0.42, y: 0.19), luminance: -0.08),
+    GradeWheel(offset: CGPoint(x: 0.34, y: -0.28), luminance: 0.13)
+]
+custom.grade.curves[0].points.insert(CGPoint(x: 0.47, y: 0.68), at: 1)
+custom.grade.curves[1].points.insert(CGPoint(x: 0.57, y: 0.43), at: 1)
+custom.grade.stops.insert(GradeStop(position: 0.51, color: PhotoColor(red: 0.84, green: 0.48, blue: 0.14)), at: 1)
+custom.grade.mapAmount = 0.39
+precondition(custom.grade.isValid)
+let graded = renderer.render(checker, recipe: custom, face: nil)!
+precondition(png(graded) != png(unedited))
+let push = PhotoPush(points: [CGPoint(x: 0.10, y: 0.38), CGPoint(x: 0.35, y: 0.51),
+                             CGPoint(x: 0.60, y: 0.64)], radius: 0.08)
+let pushed = renderer.render(checker, recipe: custom, face: nil, activePush: push)!
+custom.warp.append(push)
+let committed = renderer.render(checker, recipe: custom, face: nil)!
+precondition(png(pushed) == png(committed) && png(committed) != png(graded))
+let rgba = NSBitmapImageRep(cgImage: committed)
+for point in [CGPoint(x: 0, y: 0), CGPoint(x: 159, y: 119), CGPoint(x: 0, y: 119)] {
+    precondition(rgba.colorAt(x: Int(point.x), y: Int(point.y))!.alphaComponent == 1)
+}
+custom.filters.distortion = .none
+precondition(png(renderer.render(checker, recipe: custom, face: nil)!) == png(graded))
+custom.filters.distortion = .custom
+precondition(png(renderer.render(checker, recipe: custom, face: nil)!) == png(committed))
+custom.warp.removeLast()
+precondition(png(renderer.render(checker, recipe: custom, face: nil)!) == png(graded))
+
+// Bidirectional checkerboards can look plausible when reflected. Use an
+// asymmetric source with a distinctive top, a different bottom and detail under the brush.
+let top = CIImage(color: CIColor(red: 0.93, green: 0.03, blue: 0.04))
+    .cropped(to: CGRect(x: 0, y: 90, width: 160, height: 30))
+let bottom = CIImage(color: CIColor(red: 0.01, green: 0.07, blue: 0.92))
+    .cropped(to: CGRect(x: 0, y: 0, width: 160, height: 30))
+let asymmetric = top.composited(over: bottom.composited(over: checker))
+let boundsPush = PhotoPush(points: [CGPoint(x: 0.23, y: 0.58), CGPoint(x: 0.57, y: 0.67)], radius: 0.075)
+let pushedOnly = PhotoRecipe(filters: CameraFilters(distortion: .custom), warp: [boundsPush])
+let asymmetricOriginal = renderer.render(asymmetric, recipe: PhotoRecipe(), face: nil)!
+let asymmetricEdited = renderer.render(asymmetric, recipe: pushedOnly, face: nil)!
+let bands = NSBitmapImageRep(cgImage: asymmetricEdited)
+let upper = bands.colorAt(x: 80, y: 9)!.usingColorSpace(.sRGB)!
+let lower = bands.colorAt(x: 80, y: 111)!.usingColorSpace(.sRGB)!
+precondition(upper.redComponent > 0.8 && lower.blueComponent > 0.8, "A local Warp must preserve the top and bottom")
+precondition(png(asymmetricOriginal) != png(asymmetricEdited))
+print("PASS Warp preserves orientation on an asymmetric photo")
+
+let grayscale = CIFilter(name: "CILinearGradient", parameters: [
+    "inputPoint0": CIVector(x: 12, y: 0), "inputPoint1": CIVector(x: extent.width - 12, y: 0),
+    "inputColor0": CIColor.black, "inputColor1": CIColor.white
+])!.outputImage!.cropped(to: extent)
+let measuredGray = PhotoScopes(image: renderer.render(grayscale, recipe: PhotoRecipe(), face: nil)!)!
+precondition(measuredGray.histogram[0] == measuredGray.histogram[1] && measuredGray.histogram[1] == measuredGray.histogram[2])
+precondition(measuredGray.histogram[0].first! > 0 && measuredGray.histogram[0].last! > 0)
+let neutralIndex = (PhotoScopes.diameter / 2 - 1) * (PhotoScopes.diameter + 1)
+precondition(measuredGray.vectors.enumerated().allSatisfy { $0.offset == neutralIndex || $0.element == 0 })
+precondition(PhotoScopes.chroma(PhotoColor(hue: 0, saturation: 1, value: 1)).y > 0.49)
+precondition(PhotoScopes.chroma(PhotoColor(hue: 2.0 / 3, saturation: 1, value: 1)).x > 0.49)
+precondition(PhotoScopes.chroma(PhotoColor(hue: 1.0 / 3, saturation: 1, value: 1)).y < -0.4)
+
+let temporaryPresets = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+defer { try? FileManager.default.removeItem(at: temporaryPresets) }
+let presets = PhotoPresetStore(directory: temporaryPresets)
+try presets.save(custom.grade, name: " Amber ")
+do {
+    try presets.save(PhotoGrade(), name: "Amber")
+    preconditionFailure("A duplicate must ask before replacement")
+} catch PhotoPresetStore.Failure.duplicate {}
+do {
+    try presets.save(PhotoGrade(), name: " ")
+    preconditionFailure("Blank presets must be rejected")
+} catch PhotoPresetStore.Failure.blank {}
+try presets.save(PhotoGrade(), name: "Broken")
+let presetFile = temporaryPresets.appendingPathComponent("PhotoPresets.json")
+var document = try JSONSerialization.jsonObject(with: Data(contentsOf: presetFile)) as! [String: Any]
+var entries = document["grades"] as! [String: Any]
+entries["Broken"] = ["unexpected": true]
+entries["Legacy"] = try JSONEncoder().encode(custom.grade).base64EncodedString()
+document["grades"] = entries
+try JSONSerialization.data(withJSONObject: document).write(to: presetFile, options: .atomic)
+let reopenedPresets = PhotoPresetStore(directory: temporaryPresets)
+let reloadedGrade = try reopenedPresets.load("Amber")
+precondition(reloadedGrade == custom.grade)
+let legacyGrade = try reopenedPresets.load("Legacy")
+precondition(legacyGrade == custom.grade)
+do {
+    _ = try reopenedPresets.load("Broken")
+    preconditionFailure("A corrupt grade must be rejected")
+} catch PhotoPresetStore.Failure.unreadable {}
+
+let photoComparison = NSImage(size: NSSize(width: extent.width * 3, height: extent.height), flipped: false) { _ in
+    for (index, photo) in [unedited, graded, committed].enumerated() {
+        NSImage(cgImage: photo, size: .zero).draw(in: CGRect(x: CGFloat(index) * extent.width, y: 0,
+                                                            width: extent.width, height: extent.height))
+    }
+    return true
+}
+try NSBitmapImageRep(data: photoComparison.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+    .write(to: imageURL.deletingLastPathComponent().appendingPathComponent("photo-render-comparison.png"))
+print("PASS Custom grade, identity and repeatability, warp bypass and undo, scopes, HSV endpoints, and independent preset validation")
+
+let combinedEditor = MessageComposerWindow()
+combinedEditor.show()
+let combinedPaper = combinedEditor.window.contentView!
+let selectors = descendants(combinedPaper).compactMap { $0 as? PolaroidFilterSelector }
+func arrow(_ selector: PolaroidFilterSelector, _ direction: String) -> NSButton {
+    selector.subviews.compactMap { $0 as? NSButton }.first { $0.title.hasPrefix(direction) }!
+}
+let controls = descendants(combinedPaper).compactMap { $0 as? NSButton }
+combinedEditor.setCameraPreviewActive(true, ready: true)
+let drawingTool = descendants(combinedPaper).compactMap { $0 as? PhotoDrawingView }.first!
+arrow(selectors[0], "Previous").performClick(nil)
+arrow(selectors[1], "Previous").performClick(nil)
+let editorTitles = ["Curves", "Color Editor", "Histogram + Vectorscope"]
+func visibleGradeWindows() -> [NSWindow] {
+    NSApp.windows.filter { $0.isVisible && editorTitles.contains($0.title) }
+}
+precondition(visibleGradeWindows().isEmpty && drawingTool.isHidden && !drawingTool.isDrawingEnabled)
+precondition(filterLabel(selectors[0]).stringValue == "X-Ray")
+precondition(filterLabel(selectors[1]).stringValue == "Squashed Face")
+arrow(selectors[0], "Next").performClick(nil)
+arrow(selectors[1], "Next").performClick(nil)
+combinedEditor.onCapture = {}
+controls.first { $0.title == "Capture" }!.performClick(nil)
+precondition(combinedEditor.setCapturedPhoto(shutterFixtureURL, aspect: extent.width / extent.height))
+let capturedWait = Date().addingTimeInterval(1)
+while drawingTool.photo == nil && Date() < capturedWait { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+precondition(drawingTool.photo != nil && combinedEditor.cameraPreviewHost.isHidden)
+for (selector, builtIns) in [(selectors[0], CameraColorFilter.allCases.dropLast().map(\.rawValue)),
+                            (selectors[1], CameraDistortionFilter.allCases.dropLast().map(\.rawValue))] {
+    for expected in Array(builtIns.dropFirst()) + ["Custom", "None"] {
+        arrow(selector, "Next").performClick(nil)
+        precondition(filterLabel(selector).stringValue == expected)
+    }
+}
+arrow(selectors[0], "Previous").performClick(nil)
+arrow(selectors[1], "Previous").performClick(nil)
+precondition(visibleGradeWindows().count == 3)
+let colorWindow = visibleGradeWindows().first { $0.title == "Color Editor" }!
+let shifted = colorWindow.frame.origin
+colorWindow.setFrameOrigin(CGPoint(x: shifted.x - 11, y: shifted.y - 7))
+let moved = colorWindow.frame
+let gradeArrows = descendants(colorWindow.contentView!).compactMap { $0 as? NSButton }
+let previousPage = gradeArrows.first { $0.title == "Previous color editing page" }!
+let nextPage = gradeArrows.first { $0.title == "Next color editing page" }!
+func editorHasPage(_ name: String) -> Bool {
+    descendants(colorWindow.contentView!).compactMap { $0 as? NSTextField }.contains { $0.stringValue == name }
+}
+precondition(editorHasPage("Basic"))
+previousPage.performClick(nil)
+precondition(editorHasPage("Color Map"))
+let gradientSwatch = descendants(colorWindow.contentView!).compactMap { $0 as? PhotoEditorSwatch }.first!
+gradientSwatch.performClick(nil)
+let sharedPicker = NSApp.windows.first { $0.title == "Pigment picker" && $0.isVisible }!
+precondition(visibleGradeWindows().count == 3)
+nextPage.performClick(nil)
+precondition(editorHasPage("Basic") && !sharedPicker.isVisible)
+nextPage.performClick(nil)
+precondition(editorHasPage("Wheels"))
+nextPage.performClick(nil)
+precondition(editorHasPage("Color Map"))
+
+func gestureEvent(_ type: NSEvent.EventType, _ location: CGPoint) -> NSEvent {
+    NSEvent.mouseEvent(with: type, location: drawingTool.convert(location, to: nil),
+                       modifierFlags: [], timestamp: 0, windowNumber: combinedEditor.window.windowNumber,
+                       context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+}
+func stroke() {
+    let center = CGPoint(x: drawingTool.bounds.midX, y: drawingTool.bounds.midY)
+    let location = drawingTool.convert(center, to: nil)
+    precondition(combinedPaper.hitTest(location) === drawingTool, "Active brush must receive clicks over the photo")
+    precondition(!drawingTool.mouseDownCanMoveWindow && !combinedEditor.window.isMovableByWindowBackground,
+                 "Active brush must own the gesture")
+    let before = combinedEditor.window.frame
+    let end = CGPoint(x: center.x + 43, y: center.y - 27)
+    drawingTool.mouseDown(with: gestureEvent(.leftMouseDown, center))
+    drawingTool.mouseDragged(with: gestureEvent(.leftMouseDragged, end))
+    drawingTool.mouseUp(with: gestureEvent(.leftMouseUp, end))
+    precondition(combinedEditor.window.frame == before)
+}
+let undoWarp = controls.first { $0.accessibilityLabel() == "Undo last warp" }!
+precondition(!undoWarp.isEnabled && drawingTool.warpDiameter != nil)
+stroke()
+precondition(undoWarp.isEnabled && drawingTool.strokes.isEmpty)
+controls.first { $0.accessibilityLabel() == "Switch to Draw" }!.performClick(nil)
+let inkSwatch = descendants(combinedPaper).compactMap { $0 as? PhotoEditorSwatch }.first!
+inkSwatch.performClick(nil)
+precondition(sharedPicker.isVisible)
+sharedPicker.cancelOperation(nil)
+stroke()
+precondition(drawingTool.strokes.count == 1 && drawingTool.warpDiameter == nil)
+precondition(visibleGradeWindows().count == 3 && colorWindow.frame == moved)
+arrow(selectors[1], "Next").performClick(nil)
+precondition(visibleGradeWindows().count == 3 && colorWindow.frame == moved)
+arrow(selectors[1], "Previous").performClick(nil)
+controls.first { $0.accessibilityLabel() == "Switch to Draw" }!.performClick(nil)
+controls.first { $0.accessibilityLabel() == "Switch to Warp" }!.performClick(nil)
+precondition(undoWarp.isEnabled)
+undoWarp.performClick(nil)
+precondition(!undoWarp.isEnabled && drawingTool.strokes.count == 1)
+descendants(colorWindow.contentView!).compactMap { $0 as? PhotoEditorSwatch }.first!.performClick(nil)
+precondition(sharedPicker.isVisible)
+arrow(selectors[0], "Next").performClick(nil)
+precondition(visibleGradeWindows().isEmpty && !sharedPicker.isVisible)
+arrow(selectors[0], "Previous").performClick(nil)
+precondition(visibleGradeWindows().count == 3)
+combinedEditor.window.close()
+precondition(visibleGradeWindows().isEmpty)
+print("PASS composer Custom/Custom windows, picker rebind and dismissal, retained position, and independent still ink and warp undo")
+
+let dragSource = imageURL.deletingLastPathComponent().appendingPathComponent("grade-drag-source.jpg")
+let largeChecker = checker.transformed(by: CGAffineTransform(scaleX: 12, y: 9))
+try context.jpegRepresentation(of: largeChecker, colorSpace: colorSpace)!.write(to: dragSource)
+let liveGrade = MessageComposerWindow()
+liveGrade.show()
+let liveGradePaper = liveGrade.window.contentView!
+let previewDrawing = descendants(liveGradePaper).compactMap { $0 as? PhotoDrawingView }.first!
+liveGrade.setDraft(text: NSAttributedString(string: ""), attachmentURL: dragSource,
+                   photoRecipe: PhotoRecipe(filters: CameraFilters(color: .custom)))
+let renderWait = Date().addingTimeInterval(2)
+while previewDrawing.photo == nil && Date() < renderWait { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+precondition(previewDrawing.photo != nil)
+let gradePanel = visibleGradeWindows().first { $0.title == "Color Editor" }!
+let curvesPanel = visibleGradeWindows().first { $0.title == "Curves" }!
+
+func dragUpdates(_ view: NSView, label: String, from start: CGPoint, to end: CGPoint) {
+    func event(_ type: NSEvent.EventType, _ point: CGPoint) -> NSEvent {
+        let position = CGPoint(x: point.x * view.bounds.width, y: point.y * view.bounds.height)
+        return NSEvent.mouseEvent(with: type, location: view.convert(position, to: nil), modifierFlags: [],
+                                  timestamp: 0, windowNumber: view.window!.windowNumber, context: nil,
+                                  eventNumber: 0, clickCount: 1, pressure: 1)!
+    }
+    func samplePreview() -> Data {
+        let frame = previewDrawing.photo!.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+        let sample = CGContext(data: nil, width: 18, height: 15, bitsPerComponent: 8,
+                               bytesPerRow: 72, space: colorSpace,
+                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        sample.draw(frame, in: CGRect(x: 0, y: 0, width: 18, height: 15))
+        return Data(bytes: sample.data!, count: 72 * 15)
+    }
+    var changedFrames: Set<Data> = [samplePreview()]
+    view.mouseDown(with: event(.leftMouseDown, start))
+    for step in 1...27 {
+        let fraction = Double(step) / 27
+        let point = CGPoint(x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction)
+        view.mouseDragged(with: event(.leftMouseDragged, point))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.014))
+        changedFrames.insert(samplePreview())
+    }
+    precondition(changedFrames.count >= 3, "\(label) must publish multiple edited frames while the pointer is still down")
+    view.mouseUp(with: event(.leftMouseUp, end))
+    RunLoop.main.run(until: Date().addingTimeInterval(0.07))
+    print("PASS drag preview \(label) published \(changedFrames.count - 1) distinct changes before mouse-up")
+}
+
+let curvePad = descendants(curvesPanel.contentView!).compactMap { $0 as? PhotoCurvePad }.first!
+dragUpdates(curvePad, label: "Curves", from: CGPoint(x: 0.46, y: 0.48), to: CGPoint(x: 0.49, y: 0.82))
+for label in ["Temperature", "Tint", "Saturation", "Vibrance"] {
+    let dial = descendants(gradePanel.contentView!).compactMap { $0 as? PhotoEditorSlider }
+        .first { $0.accessibilityLabel() == label }!
+    dragUpdates(dial, label: label, from: CGPoint(x: 0.5, y: 0.25), to: CGPoint(x: 0.83, y: 0.25))
+}
+let advance = descendants(gradePanel.contentView!).compactMap { $0 as? NSButton }
+    .first { $0.title == "Next color editing page" }!
+advance.performClick(nil)
+let wheel = descendants(gradePanel.contentView!).compactMap { $0 as? PhotoWheelPad }.first!
+dragUpdates(wheel, label: "Wheel", from: CGPoint(x: 0.5, y: 0.5), to: CGPoint(x: 0.75, y: 0.29))
+let light = descendants(gradePanel.contentView!).compactMap { $0 as? PhotoEditorSlider }.first!
+dragUpdates(light, label: "Wheel luminance", from: CGPoint(x: 0.5, y: 0.25), to: CGPoint(x: 0.64, y: 0.25))
+advance.performClick(nil)
+let amount = descendants(gradePanel.contentView!).compactMap { $0 as? PhotoEditorSlider }.first!
+dragUpdates(amount, label: "Map amount", from: CGPoint(x: 0.1, y: 0.25), to: CGPoint(x: 0.89, y: 0.25))
+let rampPad = descendants(gradePanel.contentView!).compactMap { $0 as? PhotoRampPad }.first!
+dragUpdates(rampPad, label: "Gradient stop", from: CGPoint(x: 0.48, y: 0.32), to: CGPoint(x: 0.66, y: 0.32))
+descendants(gradePanel.contentView!).compactMap { $0 as? PhotoEditorSwatch }.first!.performClick(nil)
+let grainPicker = NSApp.windows.first { $0.title == "Pigment picker" && $0.isVisible }!
+let squareView = descendants(grainPicker.contentView!).first { $0.accessibilityLabel() == "Hue and brightness" }!
+dragUpdates(squareView, label: "Stop hue and brightness", from: CGPoint(x: 0.1, y: 0.55), to: CGPoint(x: 0.5, y: 0.76))
+let saturationSlider = descendants(grainPicker.contentView!).compactMap { $0 as? PhotoEditorSlider }.first!
+dragUpdates(saturationSlider, label: "Stop saturation", from: CGPoint(x: 0.91, y: 0.5), to: CGPoint(x: 0.2, y: 0.5))
+try snapshot(grainPicker.contentView!, name: "watercolor-pigment-picker")
+liveGrade.window.close()
+
+let previewPresetDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+defer { try? FileManager.default.removeItem(at: previewPresetDir) }
+let previewPresetStore = PhotoPresetStore(directory: previewPresetDir)
+let presetComposer = MessageComposerWindow(presetStore: previewPresetStore)
+var startGrade = PhotoGrade()
+startGrade.basic[0] = 0.31
+startGrade.curves[1].points.insert(CGPoint(x: 0.45, y: 0.69), at: 1)
+var presetRecipe = PhotoRecipe(filters: CameraFilters(color: .custom), grade: startGrade)
+presetComposer.show()
+presetComposer.setDraft(text: NSAttributedString(string: ""), attachmentURL: dragSource, photoRecipe: presetRecipe)
+let presetColorPanel = visibleGradeWindows().first { $0.title == "Color Editor" }!
+let presetCurvesPanel = visibleGradeWindows().first { $0.title == "Curves" }!
+func action(in window: NSWindow, title: String) -> NSButton {
+    descendants(window.contentView!).compactMap { $0 as? NSButton }.first { $0.title == title }!
+}
+func settle(_ ready: () -> Bool) {
+    let limit = Date().addingTimeInterval(2)
+    while !ready(), Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.012)) }
+    precondition(ready())
+}
+
+action(in: presetColorPanel, title: "Previous color editing page").performClick(nil)
+let mapAmount = descendants(presetColorPanel.contentView!).compactMap { $0 as? PhotoEditorSlider }
+    .first { $0.accessibilityLabel() == "Amount" }!
+precondition(mapAmount.value == 0)
+let presetDrawing = descendants(presetComposer.window.contentView!).compactMap { $0 as? PhotoDrawingView }.first!
+settle { presetDrawing.photo != nil }
+let beforeMap = presetDrawing.photo!.tiffRepresentation!
+descendants(presetColorPanel.contentView!).compactMap { $0 as? PhotoEditorSwatch }.first!.performClick(nil)
+let mapPicker = NSApp.windows.first { $0.title == "Pigment picker" && $0.isVisible }!
+let hueSquare = descendants(mapPicker.contentView!).first { $0.accessibilityLabel() == "Hue and brightness" }!
+let pigmentPoint = hueSquare.convert(CGPoint(x: 20, y: 175), to: nil)
+let choosePigment = NSEvent.mouseEvent(with: .leftMouseDown, location: pigmentPoint, modifierFlags: [],
+                                       timestamp: 0, windowNumber: mapPicker.windowNumber, context: nil,
+                                       eventNumber: 0, clickCount: 1, pressure: 1)!
+hueSquare.mouseDown(with: choosePigment)
+precondition(mapAmount.value == 1, "Changing a stop should make the map visible immediately")
+settle { presetDrawing.photo?.tiffRepresentation != beforeMap }
+mapPicker.cancelOperation(nil)
+
+action(in: presetCurvesPanel, title: "Save Preset").performClick(nil)
+let presetPopup = NSApp.windows.first { $0.title == "Photo Presets" && $0.isVisible }!
+let field = descendants(presetPopup.contentView!).compactMap { $0 as? NSTextField }
+    .first { $0.accessibilityLabel() == "Preset name" }!
+settle { action(in: presetPopup, title: "Save").isEnabled }
+field.stringValue = "Mixed grade"
+precondition(field.sendAction(field.action, to: field.target), "The naming field can submit Save with Return")
+precondition(!presetPopup.isVisible)
+let savedGrade = try previewPresetStore.load("Mixed grade")
+let storedTiles = try previewPresetStore.tiles()
+precondition(savedGrade.basic == startGrade.basic && savedGrade.curves == startGrade.curves && savedGrade.mapAmount == 1)
+let imageData = storedTiles.first?.thumbnail
+let presetThumbnail = imageData.flatMap(NSBitmapImageRep.init(data:))
+precondition(presetThumbnail?.pixelsWide == 256, "Saving includes a bounded thumbnail of the edited photo")
+presetRecipe.grade = PhotoGrade()
+presetComposer.setDraft(text: NSAttributedString(string: ""), attachmentURL: dragSource, photoRecipe: presetRecipe)
+action(in: presetColorPanel, title: "Load Preset").performClick(nil)
+precondition(presetPopup.isVisible && !action(in: presetPopup, title: "Load").isEnabled)
+func showsPresetName() -> Bool {
+    descendants(presetPopup.contentView!).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Mixed grade" }
+}
+precondition(!showsPresetName(), "Gallery names must be hidden until selection")
+let thumbButton = descendants(presetPopup.contentView!).compactMap { $0 as? NSButton }
+    .first { $0.accessibilityLabel() == "Preset photo 1" }!
+thumbButton.performClick(nil)
+precondition(showsPresetName() && action(in: presetPopup, title: "Load").isEnabled)
+RunLoop.main.run(until: Date().addingTimeInterval(0.14))
+try snapshot(presetPopup.contentView!, name: "photo-preset-gallery")
+precondition(mapAmount.value == 0, "Preview must leave the current grade unchanged")
+action(in: presetPopup, title: "Load").performClick(nil)
+precondition(!presetPopup.isVisible && mapAmount.value == 1)
+action(in: presetColorPanel, title: "Save Preset").performClick(nil)
+let replacement = descendants(presetPopup.contentView!).compactMap { $0 as? NSTextField }
+    .first { $0.accessibilityLabel() == "Preset name" }!
+settle { action(in: presetPopup, title: "Save").isEnabled }
+replacement.stringValue = "Mixed grade"
+action(in: presetPopup, title: "Save").performClick(nil)
+precondition(presetPopup.isVisible && action(in: presetPopup, title: "Replace").isEnabled)
+presetPopup.cancelOperation(nil)
+precondition(!presetPopup.isVisible)
+let afterCancel = try previewPresetStore.load("Mixed grade")
+precondition(afterCancel == savedGrade)
+action(in: presetCurvesPanel, title: "Load Preset").performClick(nil)
+precondition(presetPopup.isVisible && !showsPresetName())
+presetComposer.window.close()
+precondition(!presetPopup.isVisible)
+print("PASS gradient stop edits apply immediately and the shared preset gallery saves, previews and loads the complete grade")
